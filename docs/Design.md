@@ -1,7 +1,8 @@
 # CASKit design
 
 Status: `CASCore`, the CASKit runtime, and the macros are implemented, with
-the differences listed in section 15; CASSyntax is a proposal. See
+the differences listed in section 15. CASSyntax is an experimental
+swift-syntax package trait ([SwiftSyntax.md](SwiftSyntax.md)). See
 [Benchmarks.md](Benchmarks.md) for measured costs.
 
 ## 1. Goals
@@ -428,6 +429,11 @@ trees.
   O(depth).
 
 ## 12. swift-syntax integration (CASSyntax)
+
+*Implemented as an experimental swift-syntax package trait; see
+[SwiftSyntax.md](SwiftSyntax.md) for what was built and measured. It follows
+this section, except that the encoding is a compact stream of its own rather
+than CASKit records, and large lists aren't chunked yet.*
 
 swift-syntax is already red/green:
 

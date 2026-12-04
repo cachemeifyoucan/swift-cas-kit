@@ -25,7 +25,7 @@ See [docs/Design.md](docs/Design.md) for the full design.
 | CASKit runtime: encoding, round trip, validation, `memoize` | Implemented |
 | `@CASNode` / `@CASSubNode` macros | Implemented |
 | Example and benchmarks | Implemented: see [docs/Benchmarks.md](docs/Benchmarks.md) |
-| swift-syntax integration | Designed |
+| swift-syntax integration | Experimental `CAS` trait: see [docs/SwiftSyntax.md](docs/SwiftSyntax.md) |
 
 ## CASKit
 
@@ -158,7 +158,7 @@ ThirdParty/LLVMCAS/
   llvm-patch.diff   Local changes applied on top of the vendored sources
 Plugins/ImportLLVM/ The `import-llvm` command plugin
 Tests/              CASCoreTests, CASKitTests
-docs/               Design.md, Benchmarks.md
+docs/               Design.md, Benchmarks.md, SwiftSyntax.md
 ```
 
 ## Updating the vendored LLVM sources
