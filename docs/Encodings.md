@@ -116,6 +116,15 @@ codec decides:
   data by a third.
 - **Large fan-out needs chunking.** An object holding thousands of refs is
   rewritten on every change to any of them; cut it into content-defined chunks.
+- **Key objects by a cheap pre-image.** If a value is derived from input that is
+  cheaper to hash than the value is to encode (a syntax tree from its source
+  text), cache the input's hash → the object's ID in the action cache. Values
+  that didn't change then cost a hash and a lookup. Make the key cover
+  everything the derivation depends on, check the assumption against full
+  encodings, and only key values large enough for the lookup to pay off.
+- **Derived IDs belong in the action cache too.** Interface IDs, or any
+  digest computed from an object, can be cached by the object's ID, so each is
+  computed once across processes.
 
 ### What CASKit should provide to codecs
 
@@ -126,8 +135,7 @@ so codecs don't have to:
   object's schema ref against them, with the verification cached.
 - **List chunking:** the content-defined chunking of large arrays of nodes,
   for any list of refs.
-- **`memoize` keyed by a `CASID`,** not just by a node value, so results can be
-  cached by the ID of anything, such as a declaration's subtree.
+- ~~**`memoize` keyed by a `CASID`**~~: done, `memoize(_:inputs:_:)`.
 - **A validation memo** per store, for any codec's objects.
 
 ## Rules every encoding follows

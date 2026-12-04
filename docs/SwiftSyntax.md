@@ -9,10 +9,16 @@ import SwiftParser
 import SwiftSyntaxCAS
 
 let cas = SyntaxCAS(store: try .onDisk(path: "/tmp/syntax-cas"))
-let id = try cas.store(Parser.parse(source: source))     // the tree's cache key
+let file = Parser.parse(source: source)
+let id = try cas.store(file, source: source)        // the file's ID
+let member = ...                                    // a MemberBlockItemSyntax in `file`
+cas.id(of: member)                                  // the member's ID: changes with any edit to it
+try cas.interfaceID(of: member)                     // what others see of it: not body or trivia edits
 let tree = try cas.load(id, as: SourceFileSyntax.self)   // validated
-let shared = try cas.objectIDs(of: id).intersection(cas.objectIDs(of: other))
 ```
+
+Passing `source` lets storing skip whatever was stored before (see "Text
+keys" below), which is what makes IDs cheap enough to compute on every build.
 
 Build and test it with the trait enabled:
 
@@ -52,6 +58,70 @@ the encoding, so equal subtrees anywhere get the same ID (design section 12).
   node identity, so storing an edited tree only encodes the nodes the edit
   created (edits and incremental reparses reuse the others). Loading remembers
   the node of every object it loads, so equal subtrees are one shared node.
+
+## Text keys
+
+Encoding and hashing a freshly parsed file costs about twice its parse time.
+A compiler that parses from scratch pays that on every build, even for files
+that didn't change, because memoization by node identity only helps within a
+process. Text keys make that cost proportional to what changed:
+
+- **The key.** When storing with `source:`, the root and every object of at
+  least 512 bytes of source get a key: a BLAKE3 hash of the object's source
+  text, its kind, the kind of the token before it, the format and policy, and a
+  `parserContext` string naming the parser configuration.
+- **The cache.** The action cache maps the key to the object's ID. A subtree
+  whose key is cached costs a hash and a lookup instead of an encoding; an
+  unchanged file is one lookup.
+- **The assumption.** A node's tree is determined by its kind, its text, and the
+  previous token's kind (which matters to the lexer), for a parser version
+  (pinned by the stable kind numbers) and configuration. On swift-syntax's
+  history, all 95,945 declaration IDs found through text keys matched those of
+  a full encoding.
+- **The threshold.** Keying a small object costs about what encoding it does,
+  so only objects of 512 bytes or more are keyed (`textKeyMinimumLength`).
+
+## Interface IDs
+
+`interfaceID(of:)` returns the ID of what other declarations see of a
+declaration:
+
+- tokens without trivia;
+- no bodies: of functions, initializers, deinitializers, accessors, and
+  computed properties' getters;
+- the interface IDs of the objects inside, in place of their contents.
+
+So a body, comment, or whitespace edit keeps a declaration's interface ID, as
+does any such edit inside a type's members. Changing a signature, a
+property's type or initializer, or any member's interface changes it.
+Interface IDs are cached in the action cache by object ID, so each is
+computed once.
+
+## Stable kind numbers
+
+Kinds are stored as numbers from an append-only registry, `KindNumbers.txt`,
+which `generate-kind-tables.py` extends when swift-syntax changes:
+
+- a syntax kind keeps its number while its name and layout (its slots and their
+  types) stay the same, and gets a new one when its layout changes;
+- token kinds and token diagnostic kinds are numbered by name;
+- numbers are never reused.
+
+The schema object describes only the format and the policy, so IDs survive
+swift-syntax versions that don't change the kinds a tree uses, and an object
+of a kind whose layout changed fails to load instead of decoding wrongly. A
+golden ID test guards the format against accidental changes.
+
+## Policies
+
+| Policy | Objects | Use |
+|---|---|---|
+| `.default` | Files, code block items (statements too), member block items | Finest sharing: equal statements anywhere are one object |
+| `.declarations` | Files, top-level items, members, and each body as a whole | Declaration caches: same change detection, 2.8× fewer objects, 10–20% cheaper IDs |
+| `.ignoringTrivia` | As `.default`, without whitespace and comments | Change detection insensitive to formatting; trees don't round-trip |
+
+Options can be combined: `objectKinds`, `ignoresTrivia`, `bodiesAreObjects`,
+and `objectsInBodies`.
 
 ## Results
 
@@ -115,13 +185,14 @@ other declaration; *containers* (types, extensions) do. Three IDs are compared:
 
 - **Exact:** the default policy, which changes on any edit.
 - **Ignoring trivia:** whitespace and comments left out (`.ignoringTrivia`).
-- **Interface:** trivia left out and every function, initializer, and accessor
-  body emptied; the part of a declaration that other declarations depend on.
+- **Interface:** `interfaceID(of:)`: trivia and bodies left out; the part of a
+  declaration that other declarations depend on.
 
 ```sh
 swift build -c release --build-tests --traits CAS
 SWIFTSYNTAX_CAS_HISTORY=200 xcrun xctest -XCTest SwiftSyntaxCASTest.SyntaxCASHistoryEvaluation \
   .build/out/Products/Release/SwiftSyntaxCASTest.xctest
+# SWIFTSYNTAX_CAS_POLICY=declarations to evaluate that policy.
 ```
 
 Hand-written files (529 modified files, 28,773 declarations):
@@ -143,8 +214,20 @@ Also:
 - **Trivia:** 3.7% of changes are formatting or comments only. swift-syntax
   enforces swift-format, so this is likely higher elsewhere.
 - **Cache growth:** each modified file adds 11.7 objects, 3.3 KiB of data.
-- **Cost:** computing the IDs of a freshly parsed file takes about 3–3.6× its
-  parse time, single-threaded.
+- **Cost** of the IDs of a freshly parsed file, as a multiple of its parse
+  time (hand-written files; the history replayed oldest first, so the cache
+  holds only earlier versions):
+
+  | | `.default` | `.declarations` |
+  |---|---|---|
+  | Without text keys | 2.04× | 1.67× |
+  | Text keys, empty cache (first build) | 2.76× | 2.31× |
+  | Text keys, modified file | 0.82× | 0.75× |
+  | Text keys, unchanged file | 0.057× | 0.056× |
+
+  In a build where most files didn't change, IDs cost about 6% of parsing.
+- **Soundness of text keys:** every one of the 95,945 declaration IDs found by
+  text keys equals the ID a full encoding gives.
 
 ### What works
 
@@ -161,39 +244,24 @@ Also:
 
 ### What it needs to be a production cache
 
-In order of importance:
+Done since the first evaluation:
 
-1. **IDs must be much cheaper on a fresh parse.** Memoization only helps within
-   a process that keeps its trees; a compiler that parses from scratch pays
-   about three parses for the IDs. Possible fixes:
-   - Hash each declaration's source text with a fast hash, and map
-     `(format, kind, text hash)` to its ID in the action cache, so only
-     declarations with new text (about 8%) are encoded. Parsing is deterministic
-     for a parser version, which the schema pins.
-   - Hash files in parallel; they are independent.
-   - Compute IDs without storing objects, storing only on export.
-   - Hash as the parser builds the tree.
-2. **Interface IDs should be built in,** not computed with a rewriter. For
-   example, a policy where bodies are objects of their own, plus a second ID per
-   declaration over its bytes and refs other than its bodies. This is the split
-   between Swift's interface hash and its implementation fingerprints, at the
-   granularity of members.
-3. **IDs should survive swift-syntax updates.** Kinds are stored by their index
-   in this version's tables, and the schema lists them, so any swift-syntax
-   change that adds a kind changes every ID. A global cache is then invalidated
-   with every toolchain. Stable kind numbers (a registry, or a hash of each
-   kind's name) would keep IDs across versions that don't change the kinds a
-   declaration uses.
-4. **A syntactic ID is necessary but not sufficient for semantic caching.** An
-   unchanged ID means the declaration's text didn't change, not that its
-   meaning didn't: type checking also depends on the declarations it
-   references. A semantic cache keys a declaration by its own ID plus the
-   interface IDs of what it depends on, using the compiler's dependency
-   information, the way `swiftdeps` fingerprints are used today.
-5. **The policy should match the cache's granularity.** The default makes every
-   statement an object, which costs objects and hashing that a declaration
-   cache doesn't use. A context-sensitive policy (top-level items and members,
-   with bodies as single objects) would be cheaper; this is unmeasured.
+1. ~~IDs must be much cheaper on a fresh parse~~: text keys bring an unchanged
+   file to 6% of its parse time, and a modified one to 0.8×.
+2. ~~Interface IDs should be built in~~: `interfaceID(of:)`, cached by object.
+3. ~~IDs should survive swift-syntax updates~~: stable kind numbers.
+4. ~~The policy should match the cache's granularity~~: `.declarations`.
+
+Still open:
+
+- **Dependency-aware keys for semantic caching.** An unchanged ID means the
+  declaration's text didn't change, not its meaning. A semantic cache keys a
+  declaration by its own ID plus the interface IDs of what it depends on;
+  `CASStore.memoize(_:inputs:_:)` takes exactly such a list. Getting the
+  dependencies is the compiler's job, as with `swiftdeps` today.
+- **First builds** cost 2.3–2.8× parsing to fill the cache. Hashing files in
+  parallel, or hashing as the parser builds the tree, would cut that.
+- **Large lists** still aren't chunked (see Limitations).
 
 ## What it took in swift-syntax
 
