@@ -144,7 +144,9 @@ func hex(_ bytes: [UInt8]) -> String {
 
     @Test func idsAreTheSameInEveryBuiltinStore() throws {
         let expected = CASID.hashBuiltinObject(
-            data: Array("node".utf8), refs: [CASID.hashBuiltinObject(data: Array("leaf".utf8))])
+            data: Array("node".utf8),
+            refs: [CASID.hashBuiltinObject(data: Array("leaf".utf8))]
+        )
         for cas in [CASStore.inMemory(), try CASStore.onDisk(path: TemporaryDirectory.make().path)] {
             let leaf = try cas.store(data: Array("leaf".utf8))
             let node = try cas.store(data: Array("node".utf8), refs: [leaf])
@@ -167,7 +169,9 @@ func hex(_ bytes: [UInt8]) -> String {
 
     @Test func schemaIsPartOfIdentity() {
         let bytes = [UInt8](repeating: 1, count: 32)
-        #expect(CASID(schema: .builtin, bytes: bytes) != CASID(schema: CASHashSchema(identifier: "other"), bytes: bytes))
+        #expect(
+            CASID(schema: .builtin, bytes: bytes) != CASID(schema: CASHashSchema(identifier: "other"), bytes: bytes)
+        )
         let long = CASID(schema: CASHashSchema(identifier: "other"), bytes: [UInt8](repeating: 2, count: 65))
         #expect(long.byteCount == 65)
         #expect(long.bytes == [UInt8](repeating: 2, count: 65))

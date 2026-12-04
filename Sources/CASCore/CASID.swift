@@ -111,7 +111,10 @@ public struct CASID: Hashable, Sendable {
         precondition(refs.allSatisfy { $0.schema == .builtin }, "refs must be builtin IDs")
         let digests = refs.map(\.digest)
         return digests.withUnsafeBufferPointer { digests in
-            CASID(schema: .builtin, cascore_builtin_hash_object(cascore_data_t(data), digests.baseAddress, digests.count))
+            CASID(
+                schema: .builtin,
+                cascore_builtin_hash_object(cascore_data_t(data), digests.baseAddress, digests.count)
+            )
         }
     }
 

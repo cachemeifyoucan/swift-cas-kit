@@ -123,7 +123,8 @@ char *cascore_store_get_hash_schema(cascore_store_t store);
 /// \returns true on error.
 bool cascore_store_put(cascore_store_t store, cascore_data_t data,
                        const cascore_ref_t *_Nullable refs, size_t num_refs,
-                       cascore_ref_t *out_ref, char *_Nullable *_Nullable error);
+                       cascore_ref_t *out_ref,
+                       char *_Nullable *_Nullable error);
 
 /// Loads the object `ref` points to.
 cascore_lookup_result_t cascore_store_load(cascore_store_t store,
@@ -195,9 +196,10 @@ bool cascore_store_hash_object(cascore_store_t store, cascore_data_t data,
 /// \returns the digest an object made of `data` and refs with `ref_digests`
 /// has in the builtin schema. Every `ref_digests` entry must be a builtin
 /// digest (`CASCORE_BUILTIN_DIGEST_SIZE` bytes).
-cascore_digest_t cascore_builtin_hash_object(
-    cascore_data_t data, const cascore_digest_t *_Nullable ref_digests,
-    size_t num_refs);
+cascore_digest_t
+cascore_builtin_hash_object(cascore_data_t data,
+                            const cascore_digest_t *_Nullable ref_digests,
+                            size_t num_refs);
 
 /// \returns the plain BLAKE3 hash of `data`.
 cascore_digest_t cascore_blake3(cascore_data_t data);
@@ -206,10 +208,10 @@ cascore_digest_t cascore_blake3(cascore_data_t data);
 
 /// Looks up the value cached for `key`. Keys and values are digests in the
 /// store's hash schema.
-cascore_lookup_result_t cascore_actioncache_get(cascore_store_t store,
-                                                cascore_digest_t key,
-                                                cascore_digest_t *out_value,
-                                                char *_Nullable *_Nullable error);
+cascore_lookup_result_t
+cascore_actioncache_get(cascore_store_t store, cascore_digest_t key,
+                        cascore_digest_t *out_value,
+                        char *_Nullable *_Nullable error);
 
 /// Caches `value` for `key`. A key can only ever map to one value: putting a
 /// different value for an existing key is an error.

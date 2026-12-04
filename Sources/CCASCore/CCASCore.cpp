@@ -232,8 +232,7 @@ size_t cascore_object_get_num_refs(cascore_object_t Object) {
   return unwrap(Object).getNumReferences();
 }
 
-cascore_ref_t cascore_object_get_ref_at(cascore_object_t Object,
-                                        size_t Index) {
+cascore_ref_t cascore_object_get_ref_at(cascore_object_t Object, size_t Index) {
   const ObjectProxy &Proxy = unwrap(Object);
   return wrap(Proxy.getCAS(), Proxy.getReference(Index));
 }

@@ -199,7 +199,13 @@ public final class CASStore: @unchecked Sendable {
         let failed = withContiguousBytes(data) { data in
             digests.withUnsafeBufferPointer { digests in
                 cascore_store_hash_object(
-                    handle, cascore_data_t(data), digests.baseAddress, digests.count, &digest, &error)
+                    handle,
+                    cascore_data_t(data),
+                    digests.baseAddress,
+                    digests.count,
+                    &digest,
+                    &error
+                )
             }
         }
         if failed {
@@ -274,6 +280,10 @@ private func withCStrings<R>(_ strings: [String], _ body: (UnsafePointer<UnsafeP
         utf8.withUnsafeBufferPointer { copy.initialize(from: $0.baseAddress!, count: $0.count) }
         return copy
     }
-    defer { copies.forEach { $0.deallocate() } }
+    defer {
+        for copy in copies {
+            copy.deallocate()
+        }
+    }
     return copies.map { UnsafePointer($0) }.withUnsafeBufferPointer { body($0.baseAddress) }
 }
