@@ -8,6 +8,7 @@ public protocol CASIntegerField: CASField, FixedWidthInteger {
 }
 
 extension CASIntegerField {
+    @inlinable
     public static var casLayout: CASFieldLayout { .fixed(bytes: MemoryLayout<CASEncoding>.size) }
 
     @inlinable
@@ -75,13 +76,16 @@ extension UInt: CASIntegerField {
 // MARK: - Bool
 
 extension Bool: CASField {
+    @inlinable
     public static var casLayout: CASFieldLayout { .fixed(bytes: 1) }
     public static var casTypeDescriptor: String { "Bool" }
 
+    @inlinable
     public func casEncode(to writer: inout CASRecordWriter) {
         writer.writeFixed(UInt8(self ? 1 : 0))
     }
 
+    @inlinable
     public static func casDecode(_ decoder: CASFieldDecoder) -> Bool {
         decoder.load(UInt8.self) != 0
     }
@@ -103,19 +107,23 @@ extension Bool: CASField {
 /// NaN as the default quiet NaN, so equal values encode equally. (NaNs then
 /// compare equal as CASKit values, unlike as Swift floating-point values.)
 extension Double: CASField {
+    @inlinable
     public static var casLayout: CASFieldLayout { .fixed(bytes: 8) }
     public static var casTypeDescriptor: String { "Double" }
 
+    @usableFromInline
     var canonicalBitPattern: UInt64 {
         if isNaN { return Double.nan.bitPattern }
         if self == 0 { return 0 }
         return bitPattern
     }
 
+    @inlinable
     public func casEncode(to writer: inout CASRecordWriter) {
         writer.writeFixed(canonicalBitPattern)
     }
 
+    @inlinable
     public static func casDecode(_ decoder: CASFieldDecoder) -> Double {
         Double(bitPattern: decoder.load(UInt64.self))
     }
@@ -133,19 +141,23 @@ extension Double: CASField {
 }
 
 extension Float: CASField {
+    @inlinable
     public static var casLayout: CASFieldLayout { .fixed(bytes: 4) }
     public static var casTypeDescriptor: String { "Float" }
 
+    @usableFromInline
     var canonicalBitPattern: UInt32 {
         if isNaN { return Float.nan.bitPattern }
         if self == 0 { return 0 }
         return bitPattern
     }
 
+    @inlinable
     public func casEncode(to writer: inout CASRecordWriter) {
         writer.writeFixed(canonicalBitPattern)
     }
 
+    @inlinable
     public static func casDecode(_ decoder: CASFieldDecoder) -> Float {
         Float(bitPattern: decoder.load(UInt32.self))
     }
@@ -165,14 +177,17 @@ extension Float: CASField {
 // MARK: - String
 
 extension String: CASField {
+    @inlinable
     public static var casLayout: CASFieldLayout { .variableBytes }
     public static var casTypeDescriptor: String { "String" }
 
+    @inlinable
     public func casEncode(to writer: inout CASRecordWriter) {
         var copy = self
         copy.withUTF8 { writer.append(bytes: UnsafeRawBufferPointer($0)) }
     }
 
+    @inlinable
     public static func casDecode(_ decoder: CASFieldDecoder) -> String {
         String(decoding: decoder.bytes, as: UTF8.self)
     }
@@ -195,6 +210,7 @@ extension String: CASField {
 /// Encoded as a tag byte (0 for `nil`, 1 otherwise) followed by the wrapped
 /// value.
 extension Optional: CASField where Wrapped: CASField {
+    @inlinable
     public static var casLayout: CASFieldLayout {
         CASFieldLayout(bytes: .variable, refs: Wrapped.casLayout.refs == .fixed(0) ? .fixed(0) : .variable)
     }
@@ -205,6 +221,7 @@ extension Optional: CASField where Wrapped: CASField {
         Wrapped.casDescribe(into: &builder)
     }
 
+    @inlinable
     public func casEncode(to writer: inout CASRecordWriter) {
         switch self {
         case .none:
@@ -215,6 +232,7 @@ extension Optional: CASField where Wrapped: CASField {
         }
     }
 
+    @inlinable
     public static func casDecode(_ decoder: CASFieldDecoder) -> Wrapped? {
         guard decoder.load(UInt8.self) != 0 else { return nil }
         return Wrapped.casDecode(decoder.slice(bytes: 1..<decoder.bytes.count, refs: 0..<decoder.refCount))
@@ -270,7 +288,7 @@ extension Array: CASField where Element: CASField {
         case table
     }
 
-    @usableFromInline
+    @inlinable
     static var encoding: Encoding {
         switch (Element.casLayout.bytes, Element.casLayout.refs) {
         case (.fixed(0), .fixed(let refs)) where refs > 0:
@@ -282,6 +300,7 @@ extension Array: CASField where Element: CASField {
         }
     }
 
+    @inlinable
     public static var casLayout: CASFieldLayout {
         let bytes: CASFieldLayout.Size
         if case .refsOnly = encoding {
@@ -298,6 +317,7 @@ extension Array: CASField where Element: CASField {
         Element.casDescribe(into: &builder)
     }
 
+    @inlinable
     public func casEncode(to writer: inout CASRecordWriter) {
         if Element.self == UInt8.self {
             unsafeBitCast(self, to: [UInt8].self).withUnsafeBytes { writer.append(bytes: $0) }
@@ -333,6 +353,7 @@ extension Array: CASField where Element: CASField {
         }
     }
 
+    @inlinable
     public static func casDecode(_ decoder: CASFieldDecoder) -> [Element] {
         if Element.self == UInt8.self {
             return unsafeBitCast([UInt8](decoder.bytes), to: [Element].self)
@@ -356,13 +377,16 @@ extension Array: CASField where Element: CASField {
     }
 
     /// The decoders of an encoded array's elements.
+    @usableFromInline
     struct Elements {
-        let decoder: CASFieldDecoder
-        let count: Int
-        private let headerSize: Int
+        @usableFromInline let decoder: CASFieldDecoder
+        @usableFromInline let count: Int
+        @usableFromInline let headerSize: Int
 
+        @inlinable
         var indices: Range<Int> { 0..<count }
 
+        @inlinable
         init(_ decoder: CASFieldDecoder) {
             self.decoder = decoder
             switch Array.encoding {
@@ -437,10 +461,12 @@ extension Array: CASField where Element: CASField {
             self.init(decoder)
         }
 
-        private static var tableCount: Int {
+        @inlinable
+        static var tableCount: Int {
             (Element.casLayout.bytes == .variable ? 1 : 0) + (Element.casLayout.refs == .variable ? 1 : 0)
         }
 
+        @inlinable
         subscript(index: Int) -> CASFieldDecoder {
             switch Array.encoding {
             case .refsOnly(let refs):
@@ -477,13 +503,16 @@ extension Array: CASField where Element: CASField {
 // MARK: - RawRepresentable
 
 extension CASField where Self: RawRepresentable, RawValue: CASField {
+    @inlinable
     public static var casLayout: CASFieldLayout { RawValue.casLayout }
     public static var casTypeDescriptor: String { "\(Self.self)(\(RawValue.casTypeDescriptor))" }
 
+    @inlinable
     public func casEncode(to writer: inout CASRecordWriter) {
         rawValue.casEncode(to: &writer)
     }
 
+    @inlinable
     public static func casDecode(_ decoder: CASFieldDecoder) -> Self {
         guard let value = Self(rawValue: RawValue.casDecode(decoder)) else {
             fatalError("CASKit: invalid raw value for \(Self.self)")

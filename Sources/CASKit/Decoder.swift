@@ -11,12 +11,43 @@ public struct CASRefEntry: @unchecked Sendable {
     }
 }
 
+/// What a ``CASFieldDecoder`` reads from, and keeps alive: a loaded node
+/// object, or the fragment of a detached SubNode.
+///
+/// A class, so that copying a value or a decoder is a single retain.
+@usableFromInline
+class CASRecordOwner: @unchecked Sendable {
+    /// The record ref at `index`.
+    @usableFromInline
+    func refEntry(at index: Int) -> CASRefEntry {
+        fatalError("abstract")
+    }
+}
+
+/// A loaded node object. Its ref 0 is the schema; record refs start at 1.
+@usableFromInline
+final class CASObjectOwner: CASRecordOwner, @unchecked Sendable {
+    @usableFromInline let object: CASObject
+
+    @usableFromInline
+    init(_ object: CASObject) {
+        self.object = object
+    }
+
+    @usableFromInline
+    override func refEntry(at index: Int) -> CASRefEntry {
+        CASRefEntry(store: object.store, ref: object.ref(at: index + 1))
+    }
+}
+
 /// The encoding of a SubNode value that isn't inside a stored object (yet):
 /// its record bytes and the nodes it references.
-public final class CASFragment: @unchecked Sendable {
-    let bytes: UnsafeMutableRawBufferPointer
-    let refs: [CASRefEntry]
+@usableFromInline
+final class CASFragment: CASRecordOwner, @unchecked Sendable {
+    @usableFromInline let bytes: UnsafeMutableRawBufferPointer
+    @usableFromInline let refs: [CASRefEntry]
 
+    @usableFromInline
     init(bytes source: [UInt8], refs: [CASRefEntry]) {
         let bytes = UnsafeMutableRawBufferPointer.allocate(byteCount: source.count, alignment: 1)
         source.withUnsafeBytes { bytes.copyMemory(from: $0) }
@@ -27,23 +58,10 @@ public final class CASFragment: @unchecked Sendable {
     deinit {
         bytes.deallocate()
     }
-}
 
-/// What a ``CASFieldDecoder`` reads from, and keeps alive.
-@usableFromInline
-enum CASRecordOwner: @unchecked Sendable {
-    /// A node object. Its ref 0 is the schema; record refs start at 1.
-    case object(CASObject)
-    /// A detached SubNode.
-    case fragment(CASFragment)
-
-    func refEntry(at index: Int) -> CASRefEntry {
-        switch self {
-        case .object(let object):
-            CASRefEntry(store: object.store, ref: object.ref(at: index + 1))
-        case .fragment(let fragment):
-            fragment.refs[index]
-        }
+    @usableFromInline
+    override func refEntry(at index: Int) -> CASRefEntry {
+        refs[index]
     }
 }
 
@@ -59,7 +77,7 @@ public struct CASFieldDecoder: @unchecked Sendable {
     /// The number of refs the value owns.
     public let refCount: Int
 
-    @usableFromInline
+    @inlinable
     init(owner: CASRecordOwner, bytes: UnsafeRawBufferPointer, refBase: Int, refCount: Int) {
         self.owner = owner
         self.bytes = bytes
@@ -68,6 +86,7 @@ public struct CASFieldDecoder: @unchecked Sendable {
     }
 
     /// The value's `index`th ref.
+    @inlinable
     public func refEntry(at index: Int) -> CASRefEntry {
         precondition(index >= 0 && index < refCount, "ref index out of range")
         return owner.refEntry(at: refBase + index)
@@ -103,6 +122,7 @@ public struct CASFieldDecoder: @unchecked Sendable {
     }
 
     /// A decoder for part of this value.
+    @inlinable
     public func slice(bytes byteRange: Range<Int>, refs refRange: Range<Int>) -> CASFieldDecoder {
         CASFieldDecoder(
             owner: owner,
@@ -118,39 +138,36 @@ public struct CASFieldDecoder: @unchecked Sendable {
         T(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: T.self))
     }
 
+    @inlinable
     func u32(at offset: Int) -> Int {
         Int(load(UInt32.self, at: offset))
     }
 
     /// The byte and ref ranges of a record's field, relative to the record.
+    @inlinable
     func fieldRanges(_ index: Int, of layout: CASRecordLayout) -> (bytes: Range<Int>, refs: Range<Int>) {
-        let field = layout.fields[index]
+        let field = layout.placements[index]
         let byteRange: Range<Int>
-        switch field.layout.bytes {
-        case .fixed(let size):
-            byteRange = field.fixedOffset..<(field.fixedOffset + size)
-        case .variable:
-            let start = field.previousByteEndOffset.map { u32(at: $0) } ?? layout.fixedSize
+        if field.fixedSize >= 0 {
+            byteRange = field.fixedOffset..<(field.fixedOffset + field.fixedSize)
+        } else {
+            let start = field.previousByteEndOffset >= 0 ? u32(at: field.previousByteEndOffset) : layout.fixedSize
             byteRange = start..<u32(at: field.byteEndOffset)
         }
-        let refStart = (field.refAnchorOffset.map { u32(at: $0) } ?? 0) + field.refDelta
-        let refRange: Range<Int>
-        switch field.layout.refs {
-        case .fixed(let count):
-            refRange = refStart..<(refStart + count)
-        case .variable:
-            refRange = refStart..<u32(at: field.refEndOffset)
-        }
-        return (byteRange, refRange)
+        let refStart = (field.refAnchorOffset >= 0 ? u32(at: field.refAnchorOffset) : 0) + field.refDelta
+        let refEnd = field.fixedRefs >= 0 ? refStart + field.fixedRefs : u32(at: field.refEndOffset)
+        return (byteRange, refStart..<refEnd)
     }
 
     /// The decoder of a record's field.
+    @inlinable
     func field(_ index: Int, of layout: CASRecordLayout) -> CASFieldDecoder {
         let ranges = fieldRanges(index, of: layout)
         return slice(bytes: ranges.bytes, refs: ranges.refs)
     }
 
     /// Reads a record's field.
+    @inlinable
     func read<F: CASField>(_ index: Int, of layout: CASRecordLayout) -> F {
         F.casDecode(field(index, of: layout))
     }

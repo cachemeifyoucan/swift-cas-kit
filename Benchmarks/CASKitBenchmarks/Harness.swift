@@ -16,12 +16,12 @@ struct Timing {
 
 /// Runs `body` once to warm up, then `iterations` times.
 func measure(iterations: Int, _ body: () throws -> Void) rethrows -> Timing {
-    try measure(iterations: iterations, setup: {}, body)
+    try measure(iterations: iterations, setup: {}, body: body)
 }
 
 /// Runs `setup` then `body`, once to warm up and then `iterations` times;
 /// only `body` is timed.
-func measure(iterations: Int, setup: () throws -> Void, _ body: () throws -> Void) rethrows -> Timing {
+func measure(iterations: Int, setup: () throws -> Void, body: () throws -> Void) rethrows -> Timing {
     let clock = ContinuousClock()
     try setup()
     try body()

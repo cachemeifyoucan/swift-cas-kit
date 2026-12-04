@@ -65,9 +65,11 @@ var notes: [String] = []
 
 let plainBuild = measure(iterations: iterations) { blackHole(spec.copy) }
 var coldStores: [CASStore] = []
-let casBuild = measure(iterations: iterations, setup: { coldStores.append(.inMemory()) }) {
-    CASStore.$current.withValue(coldStores.last!) { blackHole(spec.cas) }
-}
+let casBuild = measure(
+    iterations: iterations,
+    setup: { coldStores.append(.inMemory()) },
+    body: { CASStore.$current.withValue(coldStores.last!) { blackHole(spec.cas) } }
+)
 coldStores.removeAll()
 let warmStore = CASStore.inMemory()
 let casValue = CASStore.$current.withValue(warmStore) { spec.cas }
@@ -232,10 +234,9 @@ let casExport = try measure(
         let directory = try makeTemporaryDirectory("export")
         exportDirectories.append(directory)
         exportStores.append(try .onDisk(path: directory.path))
-    }
-) {
-    blackHole(try casValue.exported(to: exportStores.last!))
-}
+    },
+    body: { blackHole(try casValue.exported(to: exportStores.last!)) }
+)
 let exportDirectory = exportDirectories.last!
 let exportStore = exportStores.last!
 exportStores.removeAll()
@@ -248,10 +249,9 @@ let casBuildOnDisk = try measure(
         let directory = try makeTemporaryDirectory("build")
         buildDirectories.append(directory)
         buildStores.append(try .onDisk(path: directory.path))
-    }
-) {
-    CASStore.$current.withValue(buildStores.last!) { blackHole(spec.cas) }
-}
+    },
+    body: { CASStore.$current.withValue(buildStores.last!) { blackHole(spec.cas) } }
+)
 buildStores.removeAll()
 
 timeTable.add(

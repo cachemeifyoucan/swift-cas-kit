@@ -11,60 +11,61 @@ public struct CASRecordWriter {
     @usableFromInline var refs: [CASRefEntry] = []
     /// Where a fixed-size value being encoded writes its bytes.
     @usableFromInline var fixedSlot = 0
-    private var frames: [Frame] = []
+    /// The record being built. Records don't nest within a writer: a nested
+    /// SubNode is encoded by its own writer and copied in.
+    @usableFromInline var layout: CASRecordLayout?
+    @usableFromInline var nextField = 0
 
-    private struct Frame {
-        let layout: CASRecordLayout
-        let start: Int
-        let refBase: Int
-        var nextField = 0
-    }
-
+    @inlinable
     public init() {}
 
     /// The number of bytes written so far.
+    @inlinable
     public var byteCount: Int { buffer.count }
 
     /// The number of refs written so far.
+    @inlinable
     public var refCount: Int { refs.count }
 
     // MARK: Records
 
     /// Starts a record of type `layout`.
+    @inlinable
     public mutating func beginRecord(_ layout: CASRecordLayout) {
-        frames.append(Frame(layout: layout, start: buffer.count, refBase: refs.count))
+        precondition(self.layout == nil && buffer.isEmpty, "a writer builds one record")
+        self.layout = layout
+        buffer.reserveCapacity(layout.fixedSize + 64)
         buffer.append(contentsOf: repeatElement(0, count: layout.fixedSize))
     }
 
     /// Encodes the record's next field.
+    @inlinable
     public mutating func encodeField<F: CASField>(_ value: F) {
-        let frame = frames[frames.count - 1]
-        let field = frame.layout.fields[frame.nextField]
+        let field = layout!.placements[nextField]
         let refsBefore = refs.count
-        switch F.casLayout.bytes {
-        case .fixed:
-            fixedSlot = frame.start + field.fixedOffset
+        if field.fixedSize >= 0 {
+            fixedSlot = field.fixedOffset
             value.casEncode(to: &self)
-        case .variable:
+        } else {
             value.casEncode(to: &self)
-            writeU32(buffer.count - frame.start, at: frame.start + field.byteEndOffset)
+            writeU32(buffer.count, at: field.byteEndOffset)
         }
-        switch F.casLayout.refs {
-        case .fixed(let count):
-            precondition(refs.count - refsBefore == count, "\(F.self) wrote the wrong number of refs")
-        case .variable:
-            writeU32(refs.count - frame.refBase, at: frame.start + field.refEndOffset)
+        if field.fixedRefs >= 0 {
+            precondition(refs.count - refsBefore == field.fixedRefs, "\(F.self) wrote the wrong number of refs")
+        } else {
+            writeU32(refs.count, at: field.refEndOffset)
         }
-        frames[frames.count - 1].nextField += 1
+        nextField += 1
     }
 
     /// Finishes the current record.
-    public mutating func endRecord() {
-        let frame = frames.removeLast()
-        precondition(
-            frame.nextField == frame.layout.fields.count,
-            "not every field of \(frame.layout.typeName) was encoded"
-        )
+    @usableFromInline
+    mutating func endRecord() -> CASRecordLayout {
+        guard let layout else {
+            preconditionFailure("no record was started")
+        }
+        precondition(nextField == layout.fields.count, "not every field of \(layout.typeName) was encoded")
+        return layout
     }
 
     /// Finishes the record and stores it as the node object of type `type` in
@@ -73,8 +74,7 @@ public struct CASRecordWriter {
     /// Referenced nodes that live in another store are imported first. Traps
     /// if the store fails, which only a persistent store can.
     public mutating func sealNode<T: CASRecord>(_ type: T.Type, in store: CASStore) -> CASNodeStorage {
-        endRecord()
-        precondition(frames.isEmpty, "sealNode must finish the outermost record")
+        _ = endRecord()
         do {
             let schema = try store.caskitState.schemaRef(for: T._casLayout, in: store)
             return try CASNodeStorage.store(record: buffer, refs: refs, schema: schema, in: store)
@@ -85,11 +85,10 @@ public struct CASRecordWriter {
 
     /// Finishes the record as a detached SubNode value.
     public mutating func finishSubNode() -> CASFieldDecoder {
-        endRecord()
-        precondition(frames.isEmpty, "finishSubNode must finish the outermost record")
+        _ = endRecord()
         let fragment = CASFragment(bytes: buffer, refs: refs)
         return CASFieldDecoder(
-            owner: .fragment(fragment),
+            owner: fragment,
             bytes: UnsafeRawBufferPointer(fragment.bytes),
             refBase: 0,
             refCount: refs.count
@@ -102,29 +101,31 @@ public struct CASRecordWriter {
     /// the slot past them.
     @inlinable
     public mutating func writeFixed<T: FixedWidthInteger>(_ value: T) {
-        withUnsafeBytes(of: value.littleEndian) { bytes in
-            for (index, byte) in bytes.enumerated() {
-                buffer[fixedSlot + index] = byte
-            }
+        let slot = fixedSlot
+        buffer.withUnsafeMutableBytes { buffer in
+            buffer.storeBytes(of: value.littleEndian, toByteOffset: slot, as: T.self)
         }
         fixedSlot += MemoryLayout<T>.size
     }
 
     /// Writes raw bytes at the current fixed slot, and moves the slot past them.
+    @inlinable
     public mutating func writeFixed(bytes: UnsafeRawBufferPointer) {
+        let slot = fixedSlot
         buffer.withUnsafeMutableBytes { buffer in
-            UnsafeMutableRawBufferPointer(rebasing: buffer[fixedSlot..<(fixedSlot + bytes.count)])
-                .copyMemory(from: bytes)
+            UnsafeMutableRawBufferPointer(rebasing: buffer[slot..<(slot + bytes.count)]).copyMemory(from: bytes)
         }
         fixedSlot += bytes.count
     }
 
     /// Appends variable-size bytes.
+    @inlinable
     public mutating func append(bytes: UnsafeRawBufferPointer) {
         buffer.append(contentsOf: bytes)
     }
 
     /// Appends variable-size bytes.
+    @inlinable
     public mutating func append(bytes: some Sequence<UInt8>) {
         buffer.append(contentsOf: bytes)
     }
@@ -136,6 +137,7 @@ public struct CASRecordWriter {
     }
 
     /// Appends `count` zero bytes, and returns the offset of the first one.
+    @inlinable
     public mutating func appendZeros(_ count: Int) -> Int {
         let offset = buffer.count
         buffer.append(contentsOf: repeatElement(0, count: count))
@@ -143,22 +145,23 @@ public struct CASRecordWriter {
     }
 
     /// Overwrites a u32 at `offset`.
+    @inlinable
     public mutating func writeU32(_ value: Int, at offset: Int) {
         precondition(value >= 0 && value <= Int(UInt32.max), "record too large")
-        withUnsafeBytes(of: UInt32(value).littleEndian) { bytes in
-            for (index, byte) in bytes.enumerated() {
-                buffer[offset + index] = byte
-            }
+        buffer.withUnsafeMutableBytes { buffer in
+            buffer.storeBytes(of: UInt32(truncatingIfNeeded: value).littleEndian, toByteOffset: offset, as: UInt32.self)
         }
     }
 
     /// Appends a ref to a node.
+    @inlinable
     public mutating func appendRef(_ entry: CASRefEntry) {
         refs.append(entry)
     }
 
     /// Encodes `value` as a standalone value, not as a record field: a
     /// fixed-size value gets fresh space, a variable-size one appends.
+    @inlinable
     public mutating func encodeValue<F: CASField>(_ value: F) {
         if case .fixed(let size) = F.casLayout.bytes {
             fixedSlot = appendZeros(size)
@@ -167,6 +170,7 @@ public struct CASRecordWriter {
     }
 
     /// Copies an encoded value, bytes and refs.
+    @inlinable
     public mutating func appendEncoding(of decoder: CASFieldDecoder) {
         buffer.append(contentsOf: decoder.bytes)
         for index in 0..<decoder.refCount {

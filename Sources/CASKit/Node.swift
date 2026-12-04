@@ -29,21 +29,31 @@ public protocol CASSubNodeProtocol: CASRecord, Hashable, Sendable {
 /// Two nodes are equal if they are the same object, which within a store
 /// means the same ref, and across stores the same ID.
 public struct CASNodeStorage: Hashable, @unchecked Sendable {
-    public let object: CASObject
+    // One reference, so copying a node value is a single retain.
+    @usableFromInline let owner: CASObjectOwner
 
     public init(object: CASObject) {
-        self.object = object
+        self.owner = CASObjectOwner(object)
     }
 
-    public var store: CASStore { object.store }
-    public var ref: ObjectRef { object.ref }
-    public var id: CASID { object.id }
+    /// The node's loaded object.
+    public var object: CASObject { owner.object }
+    public var store: CASStore { owner.object.store }
+    public var ref: ObjectRef { owner.object.ref }
+    public var id: CASID { owner.object.id }
 
     /// The node's record. Ref 0 of the object is the schema.
+    @inlinable
     public var decoder: CASFieldDecoder {
-        CASFieldDecoder(owner: .object(object), bytes: object.unsafeData, refBase: 0, refCount: object.refCount - 1)
+        CASFieldDecoder(
+            owner: owner,
+            bytes: owner.object.unsafeData,
+            refBase: 0,
+            refCount: owner.object.refCount - 1
+        )
     }
 
+    @usableFromInline
     var entry: CASRefEntry { CASRefEntry(store: store, ref: ref) }
 
     public static func == (lhs: CASNodeStorage, rhs: CASNodeStorage) -> Bool {
@@ -88,6 +98,7 @@ public struct CASNodeStorage: Hashable, @unchecked Sendable {
 public struct CASSubNodeStorage: Hashable, Sendable {
     public let decoder: CASFieldDecoder
 
+    @inlinable
     public init(decoder: CASFieldDecoder) {
         self.decoder = decoder
     }
@@ -106,7 +117,7 @@ public struct CASSubNodeStorage: Hashable, Sendable {
         let fragment = CASFragment(bytes: bytes, refs: refs)
         self = CASSubNodeStorage(
             decoder: CASFieldDecoder(
-                owner: .fragment(fragment),
+                owner: fragment,
                 bytes: UnsafeRawBufferPointer(fragment.bytes),
                 refBase: 0,
                 refCount: refs.count
@@ -166,10 +177,12 @@ extension CASNodeProtocol {
     public static var casLayout: CASFieldLayout { .node }
     public static var casTypeDescriptor: String { "node \(_casTypeName)" }
 
+    @inlinable
     public func casEncode(to writer: inout CASRecordWriter) {
         writer.appendRef(_casNode.entry)
     }
 
+    @inlinable
     public static func casDecode(_ decoder: CASFieldDecoder) -> Self {
         Self(_casNode: decoder.node(at: 0))
     }
@@ -259,6 +272,7 @@ extension CASNodeProtocol {
 
     // MARK: Field access, for generated accessors
 
+    @inlinable
     public func _casRead<F: CASField>(_ index: Int) -> F {
         _casNode.decoder.read(index, of: Self._casLayout)
     }
@@ -291,10 +305,12 @@ extension CASSubNodeProtocol {
         builder.add(_casLayout)
     }
 
+    @inlinable
     public func casEncode(to writer: inout CASRecordWriter) {
         writer.appendEncoding(of: _casSubNode.decoder)
     }
 
+    @inlinable
     public static func casDecode(_ decoder: CASFieldDecoder) -> Self {
         Self(_casSubNode: CASSubNodeStorage(decoder: decoder))
     }
@@ -370,6 +386,7 @@ extension CASSubNodeProtocol {
 
     // MARK: Field access, for generated accessors
 
+    @inlinable
     public func _casRead<F: CASField>(_ index: Int) -> F {
         _casSubNode.decoder.read(index, of: Self._casLayout)
     }

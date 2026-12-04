@@ -53,12 +53,17 @@ public struct CASFieldLayout: Hashable, Sendable {
 /// Offsets are relative to the start of the record and ref indices relative
 /// to the record's first ref, so a record can be copied into or out of an
 /// enclosing record without being rewritten.
-public final class CASRecordLayout: Sendable {
+public final class CASRecordLayout: @unchecked Sendable {
     /// The name the type is stored under in schema objects.
     public let typeName: String
     public let fields: [Field]
     /// The size of the fixed part.
     public let fixedSize: Int
+
+    /// Where each field is, in a form that is cheap to read: field accessors
+    /// use this rather than `fields`, whose elements hold strings and closures.
+    /// Immutable after `init`, and freed with the layout.
+    @usableFromInline let placements: UnsafeMutableBufferPointer<FieldPlacement>
 
     // Where the record's total sizes are read from.
     let lastByteEndOffset: Int?
@@ -134,6 +139,8 @@ public final class CASRecordLayout: Sendable {
         self.lastByteEndOffset = previousByteEnd
         self.lastRefEndOffset = refAnchor
         self.trailingFixedRefs = refDelta
+        self.placements = .allocate(capacity: fields.count)
+        _ = placements.initialize(from: fields.map(FieldPlacement.init))
     }
 
     /// The bytes of the schema object for this type as the root of an object.
@@ -150,6 +157,47 @@ public final class CASRecordLayout: Sendable {
         let data = Array(builder.render(root: typeName).utf8)
         schemaData.withLock { $0 = data }
         return data
+    }
+
+    deinit {
+        placements.deinitialize()
+        placements.deallocate()
+    }
+}
+
+/// Where a field's bytes and refs are within its record. Trivially copyable.
+@usableFromInline
+struct FieldPlacement: Sendable {
+    /// The size of a fixed-size field, or -1.
+    @usableFromInline var fixedSize: Int
+    @usableFromInline var fixedOffset: Int
+    @usableFromInline var byteEndOffset: Int
+    /// The offset of the previous variable-size field's end, or -1.
+    @usableFromInline var previousByteEndOffset: Int
+    /// The number of refs of a field with a fixed number, or -1.
+    @usableFromInline var fixedRefs: Int
+    @usableFromInline var refEndOffset: Int
+    /// The offset of the last preceding variable-ref field's end, or -1.
+    @usableFromInline var refAnchorOffset: Int
+    @usableFromInline var refDelta: Int
+
+    init(_ field: CASRecordLayout.Field) {
+        if case .fixed(let size) = field.layout.bytes {
+            fixedSize = size
+        } else {
+            fixedSize = -1
+        }
+        fixedOffset = field.fixedOffset
+        byteEndOffset = field.byteEndOffset
+        previousByteEndOffset = field.previousByteEndOffset ?? -1
+        if case .fixed(let count) = field.layout.refs {
+            fixedRefs = count
+        } else {
+            fixedRefs = -1
+        }
+        refEndOffset = field.refEndOffset
+        refAnchorOffset = field.refAnchorOffset ?? -1
+        refDelta = field.refDelta
     }
 }
 
