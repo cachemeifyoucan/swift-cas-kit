@@ -52,6 +52,11 @@ let package = Package(
             dependencies: ["CASKit"],
             path: "Examples/CASKitExample"
         ),
+        .executableTarget(
+            name: "CASKitBenchmarks",
+            dependencies: ["CASKit"],
+            path: "Benchmarks/CASKitBenchmarks"
+        ),
 
         // MARK: CASCore
 
