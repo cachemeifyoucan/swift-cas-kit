@@ -70,6 +70,9 @@ let count = try disk.memoize("statement-count-v1", input: f) { f in
 }
 ```
 
+When to use the macros, a custom field encoding, or a codec of your own:
+[docs/Encodings.md](docs/Encodings.md).
+
 Properties of `@CASNode` and `@CASSubNode` structs must be `var`s with an
 explicit type that conforms to `CASField`: integers, `Bool`, `Float`,
 `Double`, `String`, arrays, optionals, dictionaries, sets, `RawRepresentable`
@@ -158,7 +161,7 @@ ThirdParty/LLVMCAS/
   llvm-patch.diff   Local changes applied on top of the vendored sources
 Plugins/ImportLLVM/ The `import-llvm` command plugin
 Tests/              CASCoreTests, CASKitTests
-docs/               Design.md, Benchmarks.md, SwiftSyntax.md
+docs/               Design.md, Encodings.md, Benchmarks.md, SwiftSyntax.md
 ```
 
 ## Updating the vendored LLVM sources
