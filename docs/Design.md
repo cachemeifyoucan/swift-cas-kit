@@ -1,6 +1,8 @@
 # CASKit design
 
-Status: draft. `CASCore` is implemented; everything above it is a proposal.
+Status: `CASCore`, the CASKit runtime, and the macros are implemented, with
+the differences listed in section 15; CASSyntax is a proposal. See
+[Benchmarks.md](Benchmarks.md) for measured costs.
 
 ## 1. Goals
 
@@ -500,13 +502,42 @@ green structure, and get identical IDs.
 
 1. **CASCore**: stores (in-memory, on-disk, plugin), objects, IDs with hash
    schemas, action cache. *Done.*
-2. **Runtime**: store registry and current store, records and node encoding,
-   schema objects, builders and fragments, readers, validation with caching,
-   `contentID`.
+2. **Runtime**: current store, records and node encoding, schema objects,
+   builders and fragments, readers, validation with caching, `contentID`,
+   `memoize`. *Done, with the differences in section 15.*
 3. **Macros**: `@CASNode` and `@CASSubNode`, with generated memberwise init,
-   `Draft`, schema and layout, and `init(casID:in:)`.
+   schema and layout, and `init(casID:in:)`. *Done, without `Draft`.*
 4. **CASSyntax**: the codec with its policy table, memo tables and diff.
    Validated by parsing swift-syntax's own sources, round-tripping them, and
    measuring bytes per file, encode/decode time, and new objects per edit.
 5. **Collections and benchmarks**: `CASList` chunking, and the baseline
    comparison.
+
+## 15. Implementation status
+
+What the implementation does differently from the design above, or doesn't
+do yet:
+
+- **Value representation (4.3).** A node value holds one reference to its
+  loaded object, which keeps the store alive, instead of a store-registry
+  index. Copying a value is one retain; there is no use-after-close hazard.
+- **SubNode layouts (5.1, 6.2).** SubNode fields are always encoded as
+  variable-size with a variable number of refs, even when a type has neither,
+  so recursive SubNode types need no layout computation at initialization.
+  This costs 8 bytes per SubNode field or array element.
+- **Not yet supported:** the adaptive `@CASSubNode(promoteAbove:)` policy,
+  `CASList` (an array of nodes is a list of refs in the enclosing object),
+  `Dictionary`, `Set`, a `Codable` fallback, enums with associated values,
+  generic record types, and property initial values.
+- **Validation (8.2).** `.full` validates everything reachable once and
+  remembers it for the lifetime of the `CASStore` instance (it isn't yet
+  persisted in the action cache). `.rootOnly` validates the root object and
+  trusts the nodes it references; children aren't validated lazily on
+  access.
+- **Construction (9).** A detached SubNode is a fragment holding its own
+  bytes; building a parent copies them. Gathering fragments once at seal is
+  future work, and is the largest construction overhead measured.
+- **Mutation (10).** Setters splice the changed field into a copy of the
+  record. There is no generated `Draft` or `update { }` yet.
+- **Memoization (13).** `CASStore.memoize(_:input:_:)` is implemented, keyed
+  by the ID of an object naming the function and referencing the input.

@@ -22,9 +22,58 @@ See [docs/Design.md](docs/Design.md) for the full design.
 | Component | Status |
 |---|---|
 | `CASCore`: stores, objects, IDs, action cache | Implemented |
-| CASKit runtime: node encoding, builders, validation | Designed |
-| `@CASNode` / `@CASSubNode` macros | Designed |
+| CASKit runtime: encoding, round trip, validation, `memoize` | Implemented |
+| `@CASNode` / `@CASSubNode` macros | Implemented |
+| Example and benchmarks | Implemented: see [docs/Benchmarks.md](docs/Benchmarks.md) |
 | swift-syntax integration | Designed |
+
+## CASKit
+
+```swift
+import CASKit
+
+@CASSubNode               // stored inline in the enclosing node
+struct Token {
+    var text: String
+    var trailingSpace: Bool
+}
+
+@CASNode                  // each value is a CAS object of its own
+struct Statement {
+    var tokens: [Token]
+}
+
+@CASNode
+struct Function {
+    var name: Token
+    var body: [Statement]
+}
+
+@CASNode                  // results are nodes too, so they have IDs
+struct StatementCount {
+    var value: Int
+}
+
+let f = Function(name: Token(text: "f", trailingSpace: false), body: [])  // in CASStore.current
+f.casID                                         // the cache key, already computed
+f == Function(name: f.name, body: [])           // O(1): the same object
+
+var g = f
+g.name.text = "g"                               // stores a new Function; `body` is shared
+
+let disk = try CASStore.onDisk(path: "/tmp/my-cas")
+let exported = try f.exported(to: disk)
+let reopened = try Function(casID: f.casID, in: disk)   // type-checked and validated
+
+let count = try disk.memoize("statement-count-v1", input: f) { f in
+    StatementCount(value: f.body.count)          // cached by the input's ID
+}
+```
+
+Properties of `@CASNode` and `@CASSubNode` structs must be `var`s with an
+explicit type that conforms to `CASField`: integers, `Bool`, `Float`,
+`Double`, `String`, arrays, optionals, `RawRepresentable` enums (with
+`extension MyEnum: CASField {}`), and other node and SubNode types.
 
 ## CASCore
 
@@ -59,6 +108,18 @@ assert(disk.id(of: exported) == id)       // same schema, same ID
 try cas.cacheValue(id, forKey: cas.id(of: leaf))   // write-once action cache
 ```
 
+## Examples and benchmarks
+
+```sh
+swift run CASKitExample                       # a tour of the API on a small syntax tree
+swift run -c release CASKitBenchmarks         # costs against plain Codable structs
+```
+
+[docs/Benchmarks.md](docs/Benchmarks.md) has the results and what they mean.
+In short: cache keys, equality, edits, and incremental persistence are orders
+of magnitude cheaper than serializing plain structs; building and reading
+every field are 5–20× slower, mostly due to overhead that can still be removed.
+
 ## Building and testing
 
 Requires a Swift 6.2 or later toolchain.
@@ -83,15 +144,19 @@ portable implementation, and the build is untested.
 
 ```
 Sources/
+  CASKit/           The runtime: encoding, validation, round trip, memoize
+  CASKitMacros/     @CASNode and @CASSubNode
   CASCore/          Swift API: CASStore, CASObject, CASID, ObjectRef
   CCASCore/         C interface to the vendored LLVM CAS (plain C header)
+Examples/           CASKitExample
+Benchmarks/         CASKitBenchmarks
 ThirdParty/LLVMCAS/
   include/, lib/    LLVM sources vendored from llvm-project (generated)
   import-llvm.d/    Hand-maintained config headers used by the import
   llvm-patch.diff   Local changes applied on top of the vendored sources
 Plugins/ImportLLVM/ The `import-llvm` command plugin
-Tests/CASCoreTests/
-docs/Design.md
+Tests/              CASCoreTests, CASKitTests
+docs/               Design.md, Benchmarks.md
 ```
 
 ## Updating the vendored LLVM sources
