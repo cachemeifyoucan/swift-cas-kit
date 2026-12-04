@@ -195,6 +195,8 @@ public final class CASKitStoreState: Sendable {
     private let schemaRefs = Mutex<[ObjectIdentifier: ObjectRef]>([:])
     /// Schema objects already checked to belong to a layout.
     private let verifiedSchemas = Mutex<[ObjectRef: ObjectIdentifier]>([:])
+    /// The list-chunk schema object, once stored.
+    let listChunkSchema = Mutex<ObjectRef?>(nil)
     /// Objects already validated as a type.
     private let validated = Mutex<Set<ValidatedKey>>([])
 

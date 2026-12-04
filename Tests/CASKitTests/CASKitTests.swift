@@ -177,14 +177,15 @@ func temporaryStore() throws -> CASStore {
         #expect(leaf._casNode.object.data == [4, 3, 2, 1, 0, 0, 0, 0])
         #expect(leaf._casNode.object.refCount == 1)  // The schema.
 
-        // Fixed part: name end (u32), points end (u32), children ref end
-        // (u32); then "ab" and the points table. Points can't hold refs, so
-        // neither the field nor the table records ref ends.
+        // Fixed part: name end, points end, children end, children ref end
+        // (u32 each); then "ab" and the points table. Points can't hold refs,
+        // so neither the field nor the table records ref ends; the children
+        // payload is empty, as the list is short.
         let shape = Shape(name: "ab", points: [Point(x: 1, y: 2)], children: [])
         let data = shape._casNode.object.data
         let pointsPayload: [UInt8] = [1, 0, 0, 0] + [24, 0, 0, 0]  // count, byte end
         let point: [UInt8] = [1, 0, 0, 0, 0, 0, 0, 0] + [2, 0, 0, 0, 0, 0, 0, 0]
-        let fixed: [UInt8] = [14, 0, 0, 0] + [38, 0, 0, 0] + [0, 0, 0, 0]
+        let fixed: [UInt8] = [18, 0, 0, 0] + [42, 0, 0, 0] + [42, 0, 0, 0] + [0, 0, 0, 0]
         #expect(data == fixed + Array("ab".utf8) + pointsPayload + point)
     }
 
@@ -425,7 +426,7 @@ func temporaryStore() throws -> CASStore {
         let store = CASStore.inMemory()
         let valid = Shape(name: "ok", points: [], children: [], in: store)
         var data = valid._casNode.object.data
-        data[12] = 0xFF  // The first byte of "ok".
+        data[16] = 0xFF  // The first byte of "ok".
         let forged = try store.store(data: data, refs: [valid._casNode.object.ref(at: 0)])
         #expect(throws: CASKitError.malformed("String is not valid UTF-8", path: "Shape.name")) {
             try Shape(ref: forged, in: store)
@@ -591,5 +592,72 @@ struct Settings {
         #expect(throws: CASKitError.malformed("set elements are not sorted and unique", path: "Settings.flags")) {
             try Settings(ref: forged, in: store)
         }
+    }
+}
+
+// MARK: - Chunked lists
+
+@CASNode
+struct Library {
+    var name: String
+    var books: [Leaf]
+}
+
+@Suite struct ChunkedListTests {
+    func library(_ count: Int, in store: CASStore) -> Library {
+        Library(name: "lib", books: (0..<count).map { Leaf(value: $0, in: store) }, in: store)
+    }
+
+    @Test(arguments: [0, 1, 256, 257, 1000, 70_000])
+    func roundTrip(count: Int) throws {
+        let store = CASStore.inMemory()
+        let value = library(count, in: store)
+        let books = value.books
+        #expect(books.count == count)
+        #expect(books.map(\.value) == Array(0..<count))
+        // Short lists keep their refs inline; long ones are chunked.
+        let refs = value._casNode.object.refCount - 1
+        #expect(count <= 256 ? refs == count : refs <= 256)
+        #expect(try Library(ref: value.casRef, in: store) == value)
+    }
+
+    @Test func editsRewriteFewChunks() throws {
+        let store = CASStore.inMemory()
+        let value = library(10_000, in: store)
+        var edited = value
+        edited.books[5000] = Leaf(value: -1, in: store)
+        #expect(edited.books[5000].value == -1)
+        #expect(edited.books[4999].value == 4999)
+        // The new root and the chunks on the path to the edit are new; the
+        // other chunks are shared.
+        let old = Set(chunkRefs(value, store))
+        let new = chunkRefs(edited, store)
+        #expect(new.filter { !old.contains($0) }.count <= 3)
+        #expect(try Library(ref: edited.casRef, in: store).books.count == 10_000)
+    }
+
+    @Test func insertionMovesFewBoundaries() throws {
+        let store = CASStore.inMemory()
+        let value = library(10_000, in: store)
+        var inserted = value
+        inserted.books.insert(Leaf(value: -1, in: store), at: 5000)
+        let old = Set(chunkRefs(value, store))
+        let new = chunkRefs(inserted, store)
+        #expect(new.filter { !old.contains($0) }.count <= 4)
+    }
+
+    /// All chunk objects reachable from a library.
+    func chunkRefs(_ library: Library, _ store: CASStore) -> [ObjectRef] {
+        var result: [ObjectRef] = []
+        var pending = (1..<library._casNode.object.refCount).map { library._casNode.object.ref(at: $0) }
+        while let ref = pending.popLast() {
+            guard let object = try? store.load(ref), object.dataCount > 0 || object.refCount > 2 else { continue }
+            guard (try? Leaf(ref: ref, in: store)) == nil else { continue }
+            result.append(ref)
+            if object.dataCount > 0 {
+                pending += (1..<object.refCount).map { object.ref(at: $0) }
+            }
+        }
+        return result
     }
 }

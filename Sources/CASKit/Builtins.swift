@@ -306,13 +306,8 @@ extension Array: CASField where Element: CASField {
 
     @inlinable
     public static var casLayout: CASFieldLayout {
-        let bytes: CASFieldLayout.Size
-        if case .refsOnly = encoding {
-            bytes = .fixed(0)
-        } else {
-            bytes = .variable
-        }
-        return CASFieldLayout(bytes: bytes, refs: Element.casLayout.refs == .fixed(0) ? .fixed(0) : .variable)
+        // Arrays of nodes have bytes too: the header of a chunked array.
+        CASFieldLayout(bytes: .variable, refs: Element.casLayout.refs == .fixed(0) ? .fixed(0) : .variable)
     }
 
     public static var casTypeDescriptor: String { "Array<\(Element.casTypeDescriptor)>" }
@@ -332,9 +327,13 @@ extension Array: CASField where Element: CASField {
             return
         }
         switch Self.encoding {
-        case .refsOnly:
-            for element in self {
-                element.casEncode(to: &writer)
+        case .refsOnly(let refs):
+            if refs == 1 && count > CASListChunking.directLimit {
+                writer.appendChunkedList(self)
+            } else {
+                for element in self {
+                    element.casEncode(to: &writer)
+                }
             }
         case .packed(let size, _):
             for element in self {
@@ -390,6 +389,10 @@ extension Array: CASField where Element: CASField {
         @usableFromInline let decoder: CASFieldDecoder
         @usableFromInline let count: Int
         @usableFromInline let headerSize: Int
+        /// For a chunked array of nodes: its leaf chunks, and the element
+        /// count after each.
+        @usableFromInline let leaves: [CASListChunking.Leaf]
+        @usableFromInline let leafEnds: [Int]
 
         @inlinable
         var indices: Range<Int> { 0..<count }
@@ -397,9 +400,21 @@ extension Array: CASField where Element: CASField {
         @inlinable
         init(_ decoder: CASFieldDecoder) {
             self.decoder = decoder
+            var leaves: [CASListChunking.Leaf] = []
+            var leafEnds: [Int] = []
             switch Array.encoding {
             case .refsOnly(let refs):
-                count = decoder.refCount / refs
+                if decoder.bytes.isEmpty {
+                    count = decoder.refCount / refs
+                } else {
+                    count = decoder.u32(at: 0)
+                    leaves = CASListChunking.leaves(of: decoder)
+                    var end = 0
+                    for leaf in leaves {
+                        end += leaf.count
+                        leafEnds.append(end)
+                    }
+                }
                 headerSize = 0
             case .packed(let bytes, _):
                 count = decoder.bytes.count / bytes
@@ -408,15 +423,25 @@ extension Array: CASField where Element: CASField {
                 count = decoder.u32(at: 0)
                 headerSize = 4 + 4 * count * Self.tableCount
             }
+            self.leaves = leaves
+            self.leafEnds = leafEnds
         }
 
         init(validating decoder: CASFieldDecoder, _ context: CASValidationContext) throws(CASKitError) {
             switch Array.encoding {
             case .refsOnly(let refs):
-                guard decoder.bytes.isEmpty, decoder.refCount % refs == 0 else {
-                    throw context.malformed(
-                        "array of refs has \(decoder.bytes.count) bytes and \(decoder.refCount) refs"
-                    )
+                if decoder.bytes.isEmpty {
+                    guard decoder.refCount % refs == 0 else {
+                        throw context.malformed("array of refs has \(decoder.refCount) refs")
+                    }
+                    guard refs != 1 || decoder.refCount <= CASListChunking.directLimit else {
+                        throw context.malformed("array of \(decoder.refCount) nodes isn't chunked")
+                    }
+                } else {
+                    guard refs == 1 else {
+                        throw context.malformed("array of refs has \(decoder.bytes.count) bytes")
+                    }
+                    _ = try CASListChunking.validate(decoder, context)
                 }
             case .packed(let bytes, let refs):
                 let count = decoder.bytes.count / bytes
@@ -478,7 +503,27 @@ extension Array: CASField where Element: CASField {
         subscript(index: Int) -> CASFieldDecoder {
             switch Array.encoding {
             case .refsOnly(let refs):
-                return decoder.slice(bytes: 0..<0, refs: (index * refs)..<((index + 1) * refs))
+                if leaves.isEmpty {
+                    return decoder.slice(bytes: 0..<0, refs: (index * refs)..<((index + 1) * refs))
+                }
+                // Find the leaf chunk holding the element.
+                var low = 0
+                var high = leaves.count - 1
+                while low < high {
+                    let middle = (low + high) / 2
+                    if leafEnds[middle] > index {
+                        high = middle
+                    } else {
+                        low = middle + 1
+                    }
+                }
+                let start = low == 0 ? 0 : leafEnds[low - 1]
+                return CASFieldDecoder(
+                    owner: leaves[low].owner,
+                    bytes: UnsafeRawBufferPointer(start: nil, count: 0),
+                    refBase: index - start,
+                    refCount: 1
+                )
             case .packed(let bytes, let refs):
                 return decoder.slice(
                     bytes: (index * bytes)..<((index + 1) * bytes),
