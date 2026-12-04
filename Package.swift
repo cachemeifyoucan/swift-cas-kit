@@ -1,5 +1,6 @@
 // swift-tools-version: 6.2
 
+import CompilerPluginSupport
 import PackageDescription
 
 /// Settings shared by every target that compiles vendored LLVM code.
@@ -19,9 +20,34 @@ let package = Package(
         .macOS(.v15)
     ],
     products: [
-        .library(name: "CASCore", targets: ["CASCore"])
+        .library(name: "CASKit", targets: ["CASKit"]),
+        .library(name: "CASCore", targets: ["CASCore"]),
+    ],
+    dependencies: [
+        .package(url: "https://github.com/swiftlang/swift-syntax.git", "602.0.0"..<"700.0.0")
     ],
     targets: [
+        // MARK: CASKit
+
+        /// The runtime and the `@CASNode` / `@CASSubNode` macros.
+        .target(
+            name: "CASKit",
+            dependencies: ["CASCore", "CASKitMacros"]
+        ),
+        .macro(
+            name: "CASKitMacros",
+            dependencies: [
+                .product(name: "SwiftCompilerPlugin", package: "swift-syntax"),
+                .product(name: "SwiftSyntax", package: "swift-syntax"),
+                .product(name: "SwiftSyntaxBuilder", package: "swift-syntax"),
+                .product(name: "SwiftSyntaxMacros", package: "swift-syntax"),
+            ]
+        ),
+        .testTarget(
+            name: "CASKitTests",
+            dependencies: ["CASKit"]
+        ),
+
         // MARK: CASCore
 
         /// Swift API over the CAS: stores, objects, IDs, and the action cache.
