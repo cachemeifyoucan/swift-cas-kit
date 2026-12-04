@@ -38,6 +38,43 @@ extension CASStore {
         return output
     }
 
+    /// Returns the result of `function` for `inputs`, computing it with
+    /// `compute` only if this store hasn't cached it.
+    ///
+    /// Unlike ``memoize(_:input:as:_:)``, the inputs are IDs, of anything:
+    /// for example the ID of a declaration and the interface IDs of what it
+    /// depends on, which together key the result of type-checking it. The
+    /// inputs don't need to be in this store, or even in its hash schema.
+    ///
+    /// `compute` must be deterministic: a key maps to one result forever.
+    public func memoize<Output: CASNodeProtocol>(
+        _ function: String,
+        inputs: [CASID],
+        as type: Output.Type = Output.self,
+        _ compute: () throws -> Output
+    ) throws -> Output {
+        var data = Array("caskit.memo.inputs.v1\n\(function)\n".utf8)
+        for input in inputs {
+            data += Array("\(input.schema)\n".utf8)
+            data.append(UInt8(input.byteCount))
+            data += input.bytes
+        }
+        let key = id(of: try store(data: data))
+        if let cached = try cachedValue(forKey: key) {
+            return try Output(casID: cached, in: self)
+        }
+        let output = try compute().exported(to: self)
+        do {
+            try cacheValue(output.casID, forKey: key)
+        } catch {
+            if let cached = try cachedValue(forKey: key) {
+                return try Output(casID: cached, in: self)
+            }
+            throw error
+        }
+        return output
+    }
+
     /// The action cache key of `function` applied to `input`: the ID of an
     /// object naming the function and referencing the input.
     private func memoKey<Input: CASNodeProtocol>(_ function: String, input: Input) throws -> CASID {

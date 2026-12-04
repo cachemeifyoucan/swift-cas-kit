@@ -45,4 +45,27 @@ struct Count {
         #expect(first == second)
         #expect(!called)
     }
+
+    @Test func memoizesByInputIDs() throws {
+        let store = CASStore.inMemory()
+        let declaration = CASID.hashBuiltinObject(data: Array("func f()".utf8))
+        let dependency = CASID.hashBuiltinObject(data: Array("struct S".utf8))
+        var calls = 0
+        func check(_ inputs: [CASID]) throws -> Count {
+            try store.memoize("typecheck-v1", inputs: inputs) {
+                calls += 1
+                return Count(value: inputs.count, in: store)
+            }
+        }
+        #expect(try check([declaration, dependency]).value == 2)
+        #expect(try check([declaration, dependency]).value == 2)
+        #expect(calls == 1)
+        // Any changed input, or another order, is another key.
+        _ = try check([declaration, CASID.hashBuiltinObject(data: Array("struct T".utf8))])
+        _ = try check([dependency, declaration])
+        #expect(calls == 3)
+        // Inputs of another hash schema are fine too.
+        _ = try check([CASID(schema: CASHashSchema(identifier: "other"), bytes: [UInt8](repeating: 1, count: 65))])
+        #expect(calls == 4)
+    }
 }
