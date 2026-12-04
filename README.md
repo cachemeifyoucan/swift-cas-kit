@@ -72,8 +72,10 @@ let count = try disk.memoize("statement-count-v1", input: f) { f in
 
 Properties of `@CASNode` and `@CASSubNode` structs must be `var`s with an
 explicit type that conforms to `CASField`: integers, `Bool`, `Float`,
-`Double`, `String`, arrays, optionals, `RawRepresentable` enums (with
-`extension MyEnum: CASField {}`), and other node and SubNode types.
+`Double`, `String`, arrays, optionals, dictionaries, sets, `RawRepresentable`
+enums (with `extension MyEnum: CASField {}`), and other node and SubNode
+types. Node types also get `update { draft in ... }` to change several fields
+at once, and every `String` property a zero-copy `$name` view.
 
 ## CASCore
 
@@ -118,7 +120,7 @@ swift run -c release CASKitBenchmarks         # costs against plain Codable stru
 [docs/Benchmarks.md](docs/Benchmarks.md) has the results and what they mean.
 In short: cache keys, equality, edits, and incremental persistence are orders
 of magnitude cheaper than serializing plain structs; building and reading
-every field are 5–20× slower, mostly due to overhead that can still be removed.
+every field are 4–20× slower.
 
 ## Building and testing
 
