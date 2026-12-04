@@ -199,8 +199,10 @@ public final class CASStore: @unchecked Sendable {
     /// Copies the object `ref` from `source` into this store, along with every
     /// object it references.
     ///
-    /// Objects are re-hashed with this store's schema, so importing between
-    /// schemas works; the IDs then differ.
+    /// Within one hash schema, objects this store already has are skipped with
+    /// everything they reference, so the cost is proportional to what is
+    /// missing. Between schemas, objects are re-hashed with this store's
+    /// schema; the IDs then differ.
     ///
     /// - Returns: The ref of the object in this store.
     public func importObject(_ ref: ObjectRef, from source: CASStore) throws(CASError) -> ObjectRef {

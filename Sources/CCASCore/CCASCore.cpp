@@ -6,6 +6,8 @@
 
 #include "CCASCore.h"
 
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/CAS/ActionCache.h"
 #include "llvm/CAS/BuiltinCASContext.h"
@@ -283,12 +285,89 @@ bool cascore_store_get_ref(cascore_store_t Store, cascore_digest_t Digest,
   return true;
 }
 
+namespace {
+
+/// Imports `Root` and what it references from `From` into `To`, which use the
+/// same hash schema. An object `To` already has is taken as is, with
+/// everything it references: an object is only ever stored after its refs.
+Expected<ObjectRef> importSameSchema(ObjectStore &To, ObjectStore &From,
+                                     ObjectRef Root) {
+  DenseMap<ObjectRef, ObjectRef> Imported; // From ref -> To ref.
+  auto Existing = [&](ObjectRef Ref) -> Expected<std::optional<ObjectRef>> {
+    auto Found = Imported.find(Ref);
+    if (Found != Imported.end())
+      return Found->second;
+    std::optional<ObjectRef> Candidate = To.getReference(From.getID(Ref));
+    if (!Candidate)
+      return std::nullopt;
+    Expected<bool> Materialized = To.isMaterialized(*Candidate);
+    if (!Materialized)
+      return Materialized.takeError();
+    if (!*Materialized)
+      return std::nullopt;
+    Imported.try_emplace(Ref, *Candidate);
+    return *Candidate;
+  };
+
+  if (Expected<std::optional<ObjectRef>> Found = Existing(Root); !Found)
+    return Found.takeError();
+  else if (*Found)
+    return **Found;
+
+  struct Frame {
+    ObjectRef Ref;
+    ObjectProxy Proxy;
+    size_t Next = 0;
+    SmallVector<ObjectRef, 8> Refs;
+  };
+  SmallVector<Frame, 16> Stack;
+  Expected<ObjectProxy> RootProxy = From.getProxy(Root);
+  if (!RootProxy)
+    return RootProxy.takeError();
+  Stack.push_back(Frame{Root, *RootProxy});
+
+  while (true) {
+    Frame &Top = Stack.back();
+    if (Top.Next < Top.Proxy.getNumReferences()) {
+      ObjectRef Child = Top.Proxy.getReference(Top.Next++);
+      Expected<std::optional<ObjectRef>> Found = Existing(Child);
+      if (!Found)
+        return Found.takeError();
+      if (*Found) {
+        Top.Refs.push_back(**Found);
+        continue;
+      }
+      Expected<ObjectProxy> ChildProxy = From.getProxy(Child);
+      if (!ChildProxy)
+        return ChildProxy.takeError();
+      Stack.push_back(Frame{Child, *ChildProxy}); // Invalidates `Top`.
+      continue;
+    }
+    StringRef Data = Top.Proxy.getData();
+    Expected<ObjectRef> Stored =
+        To.store(Top.Refs, ArrayRef<char>(Data.data(), Data.size()));
+    if (!Stored)
+      return Stored.takeError();
+    Imported.try_emplace(Top.Ref, *Stored);
+    Stack.pop_back();
+    if (Stack.empty())
+      return *Stored;
+    Stack.back().Refs.push_back(*Stored);
+  }
+}
+
+} // namespace
+
 bool cascore_store_import(cascore_store_t Destination, cascore_store_t Source,
                           cascore_ref_t SourceRef, cascore_ref_t *OutRef,
                           char **OutError) {
   ObjectStore &To = *Destination->CAS;
   ObjectStore &From = *Source->CAS;
-  Expected<ObjectRef> Ref = To.importObject(From, unwrap(From, SourceRef));
+  ObjectRef Root = unwrap(From, SourceRef);
+  Expected<ObjectRef> Ref = To.getContext().getHashSchemaIdentifier() ==
+                                    From.getContext().getHashSchemaIdentifier()
+                                ? importSameSchema(To, From, Root)
+                                : To.importObject(From, Root);
   if (!Ref)
     return reportError(Ref.takeError(), OutError);
   *OutRef = wrap(To, *Ref);

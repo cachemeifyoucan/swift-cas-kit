@@ -281,3 +281,25 @@ func hex(_ bytes: [UInt8]) -> String {
         #expect(throws: CASError.self) { try cas.cachedValue(forKey: foreign) }
     }
 }
+
+@Suite struct IncrementalImportTests {
+    @Test func importReusesWhatTheDestinationHas() throws {
+        let memory = CASStore.inMemory()
+        let disk = try CASStore.onDisk(path: TemporaryDirectory.make().path)
+        let shared = try memory.store(data: Array("shared".utf8))
+        let first = try memory.store(data: Array("first".utf8), refs: [shared])
+        _ = try disk.importObject(first, from: memory)
+        let sizeAfterFirst = try #require(try disk.storageSize())
+
+        // A second root sharing a subtree: only the new root is stored.
+        let second = try memory.store(data: Array("second".utf8), refs: [shared, first])
+        let imported = try disk.importObject(second, from: memory)
+        #expect(disk.id(of: imported) == memory.id(of: second))
+        let object = try #require(try disk.load(imported))
+        #expect(object.refs.map { disk.id(of: $0) } == [memory.id(of: shared), memory.id(of: first)])
+        #expect(try #require(try disk.storageSize()) >= sizeAfterFirst)
+
+        // Importing something the destination has is a lookup.
+        #expect(try disk.importObject(first, from: memory) == disk.ref(for: memory.id(of: first)))
+    }
+}

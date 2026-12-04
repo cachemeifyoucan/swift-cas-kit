@@ -173,9 +173,12 @@ bool cascore_store_get_ref(cascore_store_t store, cascore_digest_t digest,
                            cascore_ref_t *out_ref);
 
 /// Copies the object `source_ref` from `source`, and everything reachable
-/// from it, into `destination`, re-hashing with the destination's schema.
-/// The whole reachable graph is visited; objects shared within it are copied
-/// once.
+/// from it, into `destination`.
+///
+/// If both stores use the same hash schema, objects `destination` already has
+/// are skipped along with everything they reference, so the cost is
+/// proportional to what is missing. Otherwise every object is re-hashed with
+/// the destination's schema.
 /// \returns true on error.
 bool cascore_store_import(cascore_store_t destination, cascore_store_t source,
                           cascore_ref_t source_ref, cascore_ref_t *out_ref,
