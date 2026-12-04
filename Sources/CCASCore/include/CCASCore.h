@@ -116,6 +116,13 @@ void cascore_store_dispose(cascore_store_t store);
 /// `cascore_string_dispose`.
 char *cascore_store_get_hash_schema(cascore_store_t store);
 
+/// Gets the size of the store's persistent data, in bytes.
+/// \returns true on error. `*out_found` is false for stores that don't
+/// report a size, such as the in-memory store.
+bool cascore_store_get_storage_size(cascore_store_t store, uint64_t *out_size,
+                                    bool *out_found,
+                                    char *_Nullable *_Nullable error);
+
 //===--- Objects ----------------------------------------------------------===//
 
 /// Stores an object made of `data` and `refs`, or finds the existing one with
@@ -125,6 +132,13 @@ bool cascore_store_put(cascore_store_t store, cascore_data_t data,
                        const cascore_ref_t *_Nullable refs, size_t num_refs,
                        cascore_ref_t *out_ref,
                        char *_Nullable *_Nullable error);
+
+/// Like `cascore_store_put`, but returns the stored object loaded.
+/// \returns true on error.
+bool cascore_store_put_object(cascore_store_t store, cascore_data_t data,
+                              const cascore_ref_t *_Nullable refs,
+                              size_t num_refs, cascore_object_t *out_object,
+                              char *_Nullable *_Nullable error);
 
 /// Loads the object `ref` points to.
 cascore_lookup_result_t cascore_store_load(cascore_store_t store,

@@ -2,22 +2,36 @@ import CCASCore
 
 /// An object loaded from a ``CASStore``.
 ///
-/// Loading does not copy: ``withUnsafeData(_:)`` exposes the bytes where the
-/// store keeps them (an arena for the in-memory store, a memory-mapped file
-/// for the on-disk store). A `CASObject` keeps its store alive.
+/// Loading does not copy: ``unsafeData`` and ``withUnsafeData(_:)`` expose the
+/// bytes where the store keeps them (an arena for the in-memory store, a
+/// memory-mapped file for the on-disk store). A `CASObject` keeps its store
+/// alive, and with it the data.
 public struct CASObject: @unchecked Sendable {
     /// The store the object was loaded from.
     public let store: CASStore
+
+    /// The object's ref in ``store``.
+    public let ref: ObjectRef
+
+    /// The object's data, where the store keeps it.
+    ///
+    /// The buffer is valid for as long as ``store`` is alive. Holding on to
+    /// this `CASObject` keeps the store alive; holding on to only the buffer
+    /// does not.
+    public let unsafeData: UnsafeRawBufferPointer
+
+    /// The number of objects this object references.
+    public let refCount: Int
+
     private let raw: cascore_object_t
 
     init(store: CASStore, raw: cascore_object_t) {
         self.store = store
         self.raw = raw
-    }
-
-    /// The object's ref in ``store``.
-    public var ref: ObjectRef {
-        ObjectRef(cascore_object_get_ref(raw))
+        self.ref = ObjectRef(cascore_object_get_ref(raw))
+        let data = cascore_object_get_data(raw)
+        self.unsafeData = UnsafeRawBufferPointer(start: data.data, count: data.size)
+        self.refCount = cascore_object_get_num_refs(raw)
     }
 
     /// The object's ID.
@@ -27,7 +41,7 @@ public struct CASObject: @unchecked Sendable {
 
     /// The number of bytes of data.
     public var dataCount: Int {
-        cascore_object_get_data(raw).size
+        unsafeData.count
     }
 
     /// Calls `body` with the object's data, without copying it.
@@ -38,38 +52,38 @@ public struct CASObject: @unchecked Sendable {
     public func withUnsafeData<R, E>(
         _ body: (UnsafeRawBufferPointer) throws(E) -> R
     ) throws(E) -> R {
-        let data = cascore_object_get_data(raw)
         defer { withExtendedLifetime(store) {} }
-        return try body(UnsafeRawBufferPointer(start: data.data, count: data.size))
+        return try body(unsafeData)
     }
 
     /// A copy of the object's data.
     public var data: [UInt8] {
-        withUnsafeData { Array($0) }
+        Array(unsafeData)
+    }
+
+    /// The ref at `index` in the object's refs.
+    public func ref(at index: Int) -> ObjectRef {
+        precondition(index >= 0 && index < refCount, "ref index out of range")
+        return ObjectRef(cascore_object_get_ref_at(raw, index))
     }
 
     /// The objects this object references, in order.
     public var refs: References {
-        References(store: store, raw: raw)
+        References(object: self)
     }
 
     /// The refs of a ``CASObject``.
-    public struct References: RandomAccessCollection, @unchecked Sendable {
-        // Keeps the store, and so `raw`, alive.
-        private let store: CASStore
-        private let raw: cascore_object_t
-        public let startIndex = 0
-        public let endIndex: Int
+    public struct References: RandomAccessCollection, Sendable {
+        private let object: CASObject
+        public var startIndex: Int { 0 }
+        public var endIndex: Int { object.refCount }
 
-        init(store: CASStore, raw: cascore_object_t) {
-            self.store = store
-            self.raw = raw
-            self.endIndex = cascore_object_get_num_refs(raw)
+        init(object: CASObject) {
+            self.object = object
         }
 
         public subscript(position: Int) -> ObjectRef {
-            precondition(indices.contains(position), "ref index out of range")
-            return ObjectRef(cascore_object_get_ref_at(raw, position))
+            object.ref(at: position)
         }
     }
 }

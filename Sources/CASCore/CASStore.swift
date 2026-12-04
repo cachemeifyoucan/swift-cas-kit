@@ -1,4 +1,5 @@
 import CCASCore
+import Synchronization
 
 /// An error reported by the CAS.
 public struct CASError: Error, Equatable, Sendable, CustomStringConvertible {
@@ -55,6 +56,9 @@ public final class CASStore: @unchecked Sendable {
 
     /// The schema this store computes IDs in.
     public let hashSchema: CASHashSchema
+
+    /// State that layers built on CASCore attach to the store.
+    private let attachments = Mutex<[ObjectIdentifier: AnyObject]>([:])
 
     private init(handle: cascore_store_t) {
         self.handle = handle
@@ -129,6 +133,28 @@ public final class CASStore: @unchecked Sendable {
     /// Stores an object, or finds the existing one with the same content.
     public func store(data: some Sequence<UInt8>, refs: [ObjectRef] = []) throws(CASError) -> ObjectRef {
         try withContiguousBytes(data) { (buffer) throws(CASError) in try store(data: buffer, refs: refs) }
+    }
+
+    /// Stores an object, or finds the existing one with the same content, and
+    /// returns it loaded.
+    public func storeObject(data: UnsafeRawBufferPointer, refs: [ObjectRef] = []) throws(CASError) -> CASObject {
+        var object = cascore_object_t()
+        var error: UnsafeMutablePointer<CChar>?
+        let failed = refs.withUnsafeBufferPointer { refs in
+            refs.withMemoryRebound(to: cascore_ref_t.self) { refs in
+                cascore_store_put_object(handle, cascore_data_t(data), refs.baseAddress, refs.count, &object, &error)
+            }
+        }
+        if failed {
+            throw CASError(consuming: error)
+        }
+        return CASObject(store: self, raw: object)
+    }
+
+    /// Stores an object, or finds the existing one with the same content, and
+    /// returns it loaded.
+    public func storeObject(data: some Sequence<UInt8>, refs: [ObjectRef] = []) throws(CASError) -> CASObject {
+        try withContiguousBytes(data) { (buffer) throws(CASError) in try storeObject(data: buffer, refs: refs) }
     }
 
     /// Loads an object.
@@ -233,6 +259,36 @@ public final class CASStore: @unchecked Sendable {
             throw CASError(consuming: error)
         }
         return CASID(schema: hashSchema, digest)
+    }
+
+    /// The size of the store's persistent data in bytes, or `nil` for stores
+    /// that don't report one, such as the in-memory store.
+    public func storageSize() throws(CASError) -> UInt64? {
+        var size: UInt64 = 0
+        var found = false
+        var error: UnsafeMutablePointer<CChar>?
+        if cascore_store_get_storage_size(handle, &size, &found, &error) {
+            throw CASError(consuming: error)
+        }
+        return found ? size : nil
+    }
+
+    // MARK: Attachments
+
+    /// Returns the instance of `type` attached to this store, creating it with
+    /// `create` on first use.
+    ///
+    /// Layers built on CASCore use this to keep per-store state, such as
+    /// caches, that lives exactly as long as the store.
+    public func attachment<T: AnyObject & Sendable>(_ type: T.Type, create: () -> T) -> T {
+        attachments.withLock { attachments in
+            if let existing = attachments[ObjectIdentifier(type)] {
+                return unsafeDowncast(existing, to: T.self)
+            }
+            let created = create()
+            attachments[ObjectIdentifier(type)] = created
+            return created
+        }
     }
 
     // MARK: Action cache

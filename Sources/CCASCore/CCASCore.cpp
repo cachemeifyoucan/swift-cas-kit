@@ -183,6 +183,16 @@ char *cascore_store_get_hash_schema(cascore_store_t Store) {
   return copyString(Store->CAS->getContext().getHashSchemaIdentifier());
 }
 
+bool cascore_store_get_storage_size(cascore_store_t Store, uint64_t *OutSize,
+                                    bool *OutFound, char **OutError) {
+  Expected<std::optional<uint64_t>> Size = Store->CAS->getStorageSize();
+  if (!Size)
+    return reportError(Size.takeError(), OutError);
+  *OutFound = Size->has_value();
+  *OutSize = Size->value_or(0);
+  return false;
+}
+
 //===--- Objects ----------------------------------------------------------===//
 
 bool cascore_store_put(cascore_store_t Store, cascore_data_t Data,
@@ -198,6 +208,23 @@ bool cascore_store_put(cascore_store_t Store, cascore_data_t Data,
   if (!Ref)
     return reportError(Ref.takeError(), OutError);
   *OutRef = wrap(CAS, *Ref);
+  return false;
+}
+
+bool cascore_store_put_object(cascore_store_t Store, cascore_data_t Data,
+                              const cascore_ref_t *Refs, size_t NumRefs,
+                              cascore_object_t *OutObject, char **OutError) {
+  ObjectStore &CAS = *Store->CAS;
+  SmallVector<ObjectRef, 16> RefList;
+  RefList.reserve(NumRefs);
+  for (size_t I = 0; I != NumRefs; ++I)
+    RefList.push_back(unwrap(CAS, Refs[I]));
+
+  Expected<ObjectProxy> Proxy =
+      CAS.createProxy(RefList, toStringRef(toArrayRef(Data)));
+  if (!Proxy)
+    return reportError(Proxy.takeError(), OutError);
+  *OutObject = wrap(*Proxy);
   return false;
 }
 
