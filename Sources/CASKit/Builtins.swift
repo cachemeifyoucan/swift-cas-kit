@@ -542,3 +542,116 @@ extension CASField where Self: RawRepresentable, RawValue: CASField {
         }
     }
 }
+
+// MARK: - Dictionary and Set
+
+/// Encoded with its keys sorted, so equal dictionaries encode equally
+/// whatever their insertion order or the process's hash seed:
+/// `[u32 keys byte end][u32 keys ref end][keys as an array][values as an array]`.
+extension Dictionary: CASField where Key: CASField & Comparable, Value: CASField {
+    public static var casLayout: CASFieldLayout {
+        let noRefs = Key.casLayout.refs == .fixed(0) && Value.casLayout.refs == .fixed(0)
+        return CASFieldLayout(bytes: .variable, refs: noRefs ? .fixed(0) : .variable)
+    }
+
+    public static var casTypeDescriptor: String {
+        "Dictionary<\(Key.casTypeDescriptor), \(Value.casTypeDescriptor)>"
+    }
+
+    public static func casDescribe(into builder: inout CASSchemaBuilder) {
+        Key.casDescribe(into: &builder)
+        Value.casDescribe(into: &builder)
+    }
+
+    public static func casMayContainRefs(visiting: inout Set<ObjectIdentifier>) -> Bool {
+        Key.casMayContainRefs(visiting: &visiting) || Value.casMayContainRefs(visiting: &visiting)
+    }
+
+    public func casEncode(to writer: inout CASRecordWriter) {
+        let sorted = self.sorted { $0.key < $1.key }
+        let start = writer.byteCount
+        let refBase = writer.refCount
+        let header = writer.appendZeros(8)
+        writer.encodeValue(sorted.map(\.key))
+        writer.writeU32(writer.byteCount - start, at: header)
+        writer.writeU32(writer.refCount - refBase, at: header + 4)
+        writer.encodeValue(sorted.map(\.value))
+    }
+
+    static func parts(_ decoder: CASFieldDecoder) -> (keys: CASFieldDecoder, values: CASFieldDecoder) {
+        let keysEnd = decoder.u32(at: 0)
+        let keysRefEnd = decoder.u32(at: 4)
+        return (
+            decoder.slice(bytes: 8..<keysEnd, refs: 0..<keysRefEnd),
+            decoder.slice(bytes: keysEnd..<decoder.bytes.count, refs: keysRefEnd..<decoder.refCount)
+        )
+    }
+
+    public static func casDecode(_ decoder: CASFieldDecoder) -> [Key: Value] {
+        let (keys, values) = parts(decoder)
+        return Dictionary(uniqueKeysWithValues: zip([Key].casDecode(keys), [Value].casDecode(values)))
+    }
+
+    public static func casValidate(
+        _ decoder: CASFieldDecoder,
+        _ context: inout CASValidationContext
+    ) throws(CASKitError) {
+        guard decoder.bytes.count >= 8 else {
+            throw context.malformed("dictionary has no header")
+        }
+        let keysEnd = decoder.u32(at: 0)
+        let keysRefEnd = decoder.u32(at: 4)
+        guard keysEnd >= 8, keysEnd <= decoder.bytes.count, keysRefEnd <= decoder.refCount else {
+            throw context.malformed("dictionary keys are out of bounds")
+        }
+        let (keys, values) = parts(decoder)
+        try context.withPath("keys") { (context) throws(CASKitError) in
+            try expectLayout([Key].self, of: keys, context)
+            try [Key].casValidate(keys, &context)
+        }
+        try context.withPath("values") { (context) throws(CASKitError) in
+            try expectLayout([Value].self, of: values, context)
+            try [Value].casValidate(values, &context)
+        }
+        let decodedKeys = [Key].casDecode(keys)
+        guard decodedKeys.count == [Value].casDecode(values).count else {
+            throw context.malformed("dictionary has \(decodedKeys.count) keys but a different number of values")
+        }
+        guard zip(decodedKeys, decodedKeys.dropFirst()).allSatisfy({ $0 < $1 }) else {
+            throw context.malformed("dictionary keys are not sorted and unique")
+        }
+    }
+}
+
+/// Encoded as an array of its elements, sorted.
+extension Set: CASField where Element: CASField & Comparable {
+    public static var casLayout: CASFieldLayout { [Element].casLayout }
+    public static var casTypeDescriptor: String { "Set<\(Element.casTypeDescriptor)>" }
+
+    public static func casDescribe(into builder: inout CASSchemaBuilder) {
+        Element.casDescribe(into: &builder)
+    }
+
+    public static func casMayContainRefs(visiting: inout Set<ObjectIdentifier>) -> Bool {
+        Element.casMayContainRefs(visiting: &visiting)
+    }
+
+    public func casEncode(to writer: inout CASRecordWriter) {
+        sorted().casEncode(to: &writer)
+    }
+
+    public static func casDecode(_ decoder: CASFieldDecoder) -> Set<Element> {
+        Set([Element].casDecode(decoder))
+    }
+
+    public static func casValidate(
+        _ decoder: CASFieldDecoder,
+        _ context: inout CASValidationContext
+    ) throws(CASKitError) {
+        try [Element].casValidate(decoder, &context)
+        let elements = [Element].casDecode(decoder)
+        guard zip(elements, elements.dropFirst()).allSatisfy({ $0 < $1 }) else {
+            throw context.malformed("set elements are not sorted and unique")
+        }
+    }
+}

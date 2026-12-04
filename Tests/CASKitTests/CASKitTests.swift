@@ -544,3 +544,52 @@ struct LabeledList {
         }
     }
 }
+
+// MARK: - Collections
+
+@CASNode
+struct Settings {
+    var flags: Set<String>
+    var values: [String: Int]
+    var nested: [String: [Point]]
+}
+
+@Suite struct CollectionTests {
+    @Test func dictionariesAndSetsRoundTrip() throws {
+        let settings = Settings(
+            flags: ["-O", "-g", "-wmo"],
+            values: ["jobs": 8, "level": 3],
+            nested: ["a": [Point(x: 1, y: 2)], "b": []]
+        )
+        #expect(settings.flags == ["-O", "-g", "-wmo"])
+        #expect(settings.values == ["jobs": 8, "level": 3])
+        #expect(settings.nested["a"] == [Point(x: 1, y: 2)])
+        #expect(settings.nested["b"] == [])
+        #expect(try Settings(casID: settings.casID) == settings)
+    }
+
+    @Test func orderDoesNotMatter() {
+        var forward: [String: Int] = [:]
+        var backward: [String: Int] = [:]
+        let keys = (0..<100).map { "key\($0)" }
+        for (index, key) in keys.enumerated() { forward[key] = index }
+        for (index, key) in keys.enumerated().reversed() { backward[key] = index }
+        let a = Settings(flags: Set(keys), values: forward, nested: [:])
+        let b = Settings(flags: Set(keys.reversed()), values: backward, nested: [:])
+        #expect(a.casID == b.casID)
+    }
+
+    @Test func unsortedKeysAreRejected() throws {
+        let store = CASStore.inMemory()
+        let valid = Settings(flags: ["a", "b"], values: [:], nested: [:], in: store)
+        var data = valid._casNode.object.data
+        // The flags payload is the array of "a" and "b": swap the two letters.
+        let a = try #require(data.firstIndex(of: UInt8(ascii: "a")))
+        let b = try #require(data.firstIndex(of: UInt8(ascii: "b")))
+        data.swapAt(a, b)
+        let forged = try store.store(data: data, refs: [valid._casNode.object.ref(at: 0)])
+        #expect(throws: CASKitError.malformed("set elements are not sorted and unique", path: "Settings.flags")) {
+            try Settings(ref: forged, in: store)
+        }
+    }
+}
