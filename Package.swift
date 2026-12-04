@@ -18,7 +18,31 @@ let package = Package(
     platforms: [
         .macOS(.v15)
     ],
+    products: [
+        .library(name: "CASCore", targets: ["CASCore"])
+    ],
     targets: [
+        // MARK: CASCore
+
+        /// Swift API over the CAS: stores, objects, IDs, and the action cache.
+        .target(
+            name: "CASCore",
+            dependencies: ["CCASCore"]
+        ),
+        /// C interface to the vendored LLVM CAS. Pure C header, so clients do
+        /// not need C++ interoperability.
+        .target(
+            name: "CCASCore",
+            dependencies: ["CASKit_LLVMCAS", "CASKit_LLVMSupport"],
+            cSettings: llvmCSettings
+        ),
+        .testTarget(
+            name: "CASCoreTests",
+            dependencies: ["CASCore"]
+        ),
+
+        // MARK: Vendored LLVM
+
         // LLVM sources vendored from llvm-project; see the `import-llvm` plugin.
         .target(
             name: "CASKit_LLVMSupport",
