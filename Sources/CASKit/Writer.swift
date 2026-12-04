@@ -11,10 +11,28 @@ public struct CASRecordWriter {
     @usableFromInline var refs: [CASRefEntry] = []
     /// Where a fixed-size value being encoded writes its bytes.
     @usableFromInline var fixedSlot = 0
-    /// The record being built. Records don't nest within a writer: a nested
-    /// SubNode is encoded by its own writer and copied in.
-    @usableFromInline var layout: CASRecordLayout?
-    @usableFromInline var nextField = 0
+    /// The record being built, and the records it is nested in: a detached
+    /// SubNode is encoded directly into the record that contains it.
+    @usableFromInline var frame = Frame()
+    @usableFromInline var outerFrames: [Frame] = []
+
+    @usableFromInline
+    struct Frame {
+        @usableFromInline var layout: CASRecordLayout?
+        @usableFromInline var start = 0
+        @usableFromInline var refBase = 0
+        @usableFromInline var nextField = 0
+
+        @inlinable
+        init() {}
+
+        @inlinable
+        init(layout: CASRecordLayout, start: Int, refBase: Int) {
+            self.layout = layout
+            self.start = start
+            self.refBase = refBase
+        }
+    }
 
     @inlinable
     public init() {}
@@ -29,43 +47,47 @@ public struct CASRecordWriter {
 
     // MARK: Records
 
-    /// Starts a record of type `layout`.
+    /// Starts a record of type `layout`, nested in the current one if there
+    /// is one.
     @inlinable
     public mutating func beginRecord(_ layout: CASRecordLayout) {
-        precondition(self.layout == nil && buffer.isEmpty, "a writer builds one record")
-        self.layout = layout
-        buffer.reserveCapacity(layout.fixedSize + 64)
+        if frame.layout != nil {
+            outerFrames.append(frame)
+        } else {
+            buffer.reserveCapacity(layout.fixedSize + 64)
+        }
+        frame = Frame(layout: layout, start: buffer.count, refBase: refs.count)
         buffer.append(contentsOf: repeatElement(0, count: layout.fixedSize))
     }
 
-    /// Encodes the record's next field.
+    /// Encodes the current record's next field.
     @inlinable
     public mutating func encodeField<F: CASField>(_ value: F) {
-        let field = layout!.placements[nextField]
+        let field = frame.layout!.placements[frame.nextField]
         let refsBefore = refs.count
         if field.fixedSize >= 0 {
-            fixedSlot = field.fixedOffset
+            fixedSlot = frame.start + field.fixedOffset
             value.casEncode(to: &self)
         } else {
             value.casEncode(to: &self)
-            writeU32(buffer.count, at: field.byteEndOffset)
+            writeU32(buffer.count - frame.start, at: frame.start + field.byteEndOffset)
         }
         if field.fixedRefs >= 0 {
             precondition(refs.count - refsBefore == field.fixedRefs, "\(F.self) wrote the wrong number of refs")
         } else {
-            writeU32(refs.count, at: field.refEndOffset)
+            writeU32(refs.count - frame.refBase, at: frame.start + field.refEndOffset)
         }
-        nextField += 1
+        frame.nextField += 1
     }
 
-    /// Finishes the current record.
-    @usableFromInline
-    mutating func endRecord() -> CASRecordLayout {
-        guard let layout else {
+    /// Finishes the current record, returning to the one it is nested in.
+    @inlinable
+    public mutating func endRecord() {
+        guard let layout = frame.layout else {
             preconditionFailure("no record was started")
         }
-        precondition(nextField == layout.fields.count, "not every field of \(layout.typeName) was encoded")
-        return layout
+        precondition(frame.nextField == layout.fields.count, "not every field of \(layout.typeName) was encoded")
+        frame = outerFrames.popLast() ?? Frame()
     }
 
     /// Finishes the record and stores it as the node object of type `type` in
@@ -74,7 +96,8 @@ public struct CASRecordWriter {
     /// Referenced nodes that live in another store are imported first. Traps
     /// if the store fails, which only a persistent store can.
     public mutating func sealNode<T: CASRecord>(_ type: T.Type, in store: CASStore) -> CASNodeStorage {
-        _ = endRecord()
+        endRecord()
+        precondition(outerFrames.isEmpty, "sealNode must finish the outermost record")
         do {
             let schema = try store.caskitState.schemaRef(for: T._casLayout, in: store)
             return try CASNodeStorage.store(record: buffer, refs: refs, schema: schema, in: store)
@@ -85,7 +108,8 @@ public struct CASRecordWriter {
 
     /// Finishes the record as a detached SubNode value.
     public mutating func finishSubNode() -> CASFieldDecoder {
-        _ = endRecord()
+        endRecord()
+        precondition(outerFrames.isEmpty, "finishSubNode must finish the outermost record")
         let fragment = CASFragment(bytes: buffer, refs: refs)
         return CASFieldDecoder(
             owner: fragment,

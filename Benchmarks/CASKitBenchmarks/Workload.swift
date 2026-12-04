@@ -238,6 +238,33 @@ struct TokenStatistics: Equatable {
         bytes += token.text.utf8.count + token.leadingTrivia.utf8.count + token.trailingTrivia.utf8.count
     }
 
+    /// Like `visit(_: Token)`, but with the zero-copy `$` views: no `String`s.
+    mutating func visitViews(_ token: Token) {
+        tokens += 1
+        bytes += token.$text.utf8Count + token.$leadingTrivia.utf8Count + token.$trailingTrivia.utf8Count
+    }
+
+    mutating func visitViews(_ expression: Expr) {
+        if let token = expression.token { visitViews(token) }
+        for child in expression.children { visitViews(child) }
+    }
+
+    init(views file: File) {
+        for function in file.functions {
+            visitViews(function.keyword)
+            visitViews(function.name)
+            for parameter in function.parameters {
+                visitViews(parameter.name)
+                visitViews(parameter.colon)
+                visitViews(parameter.type)
+            }
+            for statement in function.body {
+                if let keyword = statement.keyword { visitViews(keyword) }
+                visitViews(statement.expression)
+            }
+        }
+    }
+
     mutating func visit(_ token: PToken) {
         tokens += 1
         bytes += token.text.utf8.count + token.leadingTrivia.utf8.count + token.trailingTrivia.utf8.count

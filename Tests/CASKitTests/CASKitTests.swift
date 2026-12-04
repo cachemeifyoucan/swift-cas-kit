@@ -177,13 +177,14 @@ func temporaryStore() throws -> CASStore {
         #expect(leaf._casNode.object.data == [4, 3, 2, 1, 0, 0, 0, 0])
         #expect(leaf._casNode.object.refCount == 1)  // The schema.
 
-        // Fixed part: name end (u32), points end (u32), points ref end (u32),
-        // children ref end (u32); then "ab" and the points table.
+        // Fixed part: name end (u32), points end (u32), children ref end
+        // (u32); then "ab" and the points table. Points can't hold refs, so
+        // neither the field nor the table records ref ends.
         let shape = Shape(name: "ab", points: [Point(x: 1, y: 2)], children: [])
         let data = shape._casNode.object.data
-        let pointsPayload: [UInt8] = [1, 0, 0, 0] + [28, 0, 0, 0] + [0, 0, 0, 0]  // count, byte end, ref end
+        let pointsPayload: [UInt8] = [1, 0, 0, 0] + [24, 0, 0, 0]  // count, byte end
         let point: [UInt8] = [1, 0, 0, 0, 0, 0, 0, 0] + [2, 0, 0, 0, 0, 0, 0, 0]
-        let fixed: [UInt8] = [18, 0, 0, 0] + [46, 0, 0, 0] + [0, 0, 0, 0] + [0, 0, 0, 0]
+        let fixed: [UInt8] = [14, 0, 0, 0] + [38, 0, 0, 0] + [0, 0, 0, 0]
         #expect(data == fixed + Array("ab".utf8) + pointsPayload + point)
     }
 
@@ -274,6 +275,30 @@ func temporaryStore() throws -> CASStore {
 // MARK: - Mutation
 
 @Suite struct MutationTests {
+    @Test func updateStoresOnce() {
+        var shape = Shape(name: "old", points: [], children: [])
+        shape.update { draft in
+            draft.name = "new"
+            draft.points.append(Point(x: 1, y: 1))
+        }
+        #expect(shape == Shape(name: "new", points: [Point(x: 1, y: 1)], children: []))
+        #expect(shape.draft().name == "new")
+    }
+
+    @Test func stringViews() {
+        let shape = Shape(name: "héllo", points: [], children: [])
+        #expect(shape.$name == "héllo")
+        #expect(shape.$name.utf8Count == "héllo".utf8.count)
+        #expect(shape.$name.string == "héllo")
+
+        let detached = Labeled(label: "plain", leaf: Leaf(value: 0))
+        #expect(detached.$label == "plain")
+        let list = LabeledList(items: [detached], title: "")
+        #expect(list.items[0].$label == "plain")
+        #expect(list.items[0].$label == detached.$label)
+        #expect(list.$title.isEmpty)
+    }
+
     @Test func settersStoreANewValue() {
         let original = makeEverything()
         var changed = original
@@ -400,7 +425,7 @@ func temporaryStore() throws -> CASStore {
         let store = CASStore.inMemory()
         let valid = Shape(name: "ok", points: [], children: [], in: store)
         var data = valid._casNode.object.data
-        data[16] = 0xFF  // The first byte of "ok".
+        data[12] = 0xFF  // The first byte of "ok".
         let forged = try store.store(data: data, refs: [valid._casNode.object.ref(at: 0)])
         #expect(throws: CASKitError.malformed("String is not valid UTF-8", path: "Shape.name")) {
             try Shape(ref: forged, in: store)
@@ -441,7 +466,65 @@ func temporaryStore() throws -> CASStore {
 
 // MARK: - SubNodes
 
+/// A SubNode that holds a node, so its encoding carries refs.
+@CASSubNode
+struct Labeled {
+    var label: String
+    var leaf: Leaf
+}
+
+@CASNode
+struct LabeledList {
+    var items: [Labeled]
+    var title: String
+}
+
 @Suite struct SubNodeTests {
+    @Test func refAnalysis() {
+        #expect(!Point._casHasRefs)
+        #expect(!InlineTree._casHasRefs)  // Recursive, but never reaches a node.
+        #expect(Labeled._casHasRefs)
+        #expect(Point.casLayout.refs == .fixed(0))
+        #expect(Labeled.casLayout.refs == .variable)
+    }
+
+    @Test func subNodesHoldingNodes() throws {
+        let list = LabeledList(
+            items: [Labeled(label: "a", leaf: Leaf(value: 1)), Labeled(label: "b", leaf: Leaf(value: 2))],
+            title: "t"
+        )
+        #expect(list.items.map(\.leaf.value) == [1, 2])
+        #expect(list.title == "t")
+        #expect(try LabeledList(casID: list.casID) == list)
+        var changed = list
+        changed.items[0].leaf = Leaf(value: 10)
+        #expect(changed.items.map(\.leaf.value) == [10, 2])
+        #expect(changed.title == "t")
+    }
+
+    @Test func detachedValuesReadTheirFields() {
+        let point = Point(x: 1, y: 2)
+        #expect(point._casSubNode.detached != nil)
+        #expect(point.x == 1)
+        #expect(point.y == 2)
+    }
+
+    @Test func copyOnWrite() {
+        let a = Point(x: 1, y: 2)
+        var b = a
+        b.x = 5
+        #expect(a.x == 1)
+        #expect(b.x == 5)
+
+        // Setting a field of an encoded value detaches a copy.
+        let shape = Shape(name: "s", points: [a], children: [])
+        var attached = shape.points[0]
+        #expect(attached._casSubNode.encoded != nil)
+        attached.y = 9
+        #expect(attached == Point(x: 1, y: 9))
+        #expect(shape.points[0] == a)
+    }
+
     @Test func detachedEqualsAttached() {
         let detached = Point(x: 1, y: 2)
         let shape = Shape(name: "s", points: [detached], children: [])

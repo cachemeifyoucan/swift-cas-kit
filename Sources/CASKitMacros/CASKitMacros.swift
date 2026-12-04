@@ -34,7 +34,7 @@ public struct CASNodeMacro: MemberMacro, MemberAttributeMacro, ExtensionMacro {
         providingAttributesFor member: some DeclSyntaxProtocol,
         in context: some MacroExpansionContext
     ) throws -> [AttributeSyntax] {
-        propertyAttributes(declaration, member)
+        propertyAttributes(kind, declaration, member)
     }
 
     public static func expansion(
@@ -67,7 +67,7 @@ public struct CASSubNodeMacro: MemberMacro, MemberAttributeMacro, ExtensionMacro
         providingAttributesFor member: some DeclSyntaxProtocol,
         in context: some MacroExpansionContext
     ) throws -> [AttributeSyntax] {
-        propertyAttributes(declaration, member)
+        propertyAttributes(kind, declaration, member)
     }
 
     public static func expansion(
@@ -83,24 +83,79 @@ public struct CASSubNodeMacro: MemberMacro, MemberAttributeMacro, ExtensionMacro
 
 // MARK: - @_CASProperty
 
-/// Turns a stored property into accessors over the record storage.
-public struct CASPropertyMacro: AccessorMacro {
+/// Turns a stored property into accessors over the record storage, and adds
+/// a zero-copy `$name` view for `String` properties.
+public struct CASPropertyMacro: AccessorMacro, PeerMacro {
     public static func expansion(
         of node: AttributeSyntax,
         providingAccessorsOf declaration: some DeclSyntaxProtocol,
         in context: some MacroExpansionContext
     ) throws -> [AccessorDeclSyntax] {
-        guard
-            let argument = node.arguments?.as(LabeledExprListSyntax.self)?.first,
-            let literal = argument.expression.as(IntegerLiteralExprSyntax.self)
-        else {
-            throw MacroError("@_CASProperty requires a field index")
+        let (index, isSubNode) = try arguments(node)
+        guard let variable = declaration.as(VariableDeclSyntax.self), let name = propertyName(variable) else {
+            throw MacroError("@_CASProperty applies to a stored property")
         }
-        let index = literal.literal.text
+        if isSubNode {
+            return [
+                """
+                get {
+                    if let _casFields = _casSubNode.detached {
+                        return unsafeDowncast(_casFields, to: _CASFields.self).\(raw: name)
+                    }
+                    return _casRead(\(raw: index))
+                }
+                """,
+                "set { _casMutableFields().\(raw: name) = newValue }",
+            ]
+        }
         return [
             "get { _casRead(\(raw: index)) }",
             "set { _casWrite(\(raw: index), newValue) }",
         ]
+    }
+
+    public static func expansion(
+        of node: AttributeSyntax,
+        providingPeersOf declaration: some DeclSyntaxProtocol,
+        in context: some MacroExpansionContext
+    ) throws -> [DeclSyntax] {
+        let (index, isSubNode) = try arguments(node)
+        guard let variable = declaration.as(VariableDeclSyntax.self), let name = propertyName(variable),
+            let type = variable.bindings.first?.typeAnnotation?.type.trimmedDescription,
+            ["String", "Swift.String"].contains(type)
+        else {
+            return []
+        }
+        let access = accessModifier(variable.modifiers)
+        let bare = withoutBackticks(name)
+        let detached =
+            isSubNode
+            ? """
+                if let _casFields = _casSubNode.detached {
+                    return CASKit.CASStringView(unsafeDowncast(_casFields, to: _CASFields.self).\(name))
+                }
+
+            """ : ""
+        return [
+            """
+            /// The value of `\(raw: bare)` without creating a `String`.
+            \(raw: access)var $\(raw: bare): CASKit.CASStringView {
+            \(raw: detached)    return _casStringView(\(raw: index))
+            }
+            """
+        ]
+    }
+
+    private static func arguments(_ node: AttributeSyntax) throws -> (index: String, isSubNode: Bool) {
+        guard let arguments = node.arguments?.as(LabeledExprListSyntax.self),
+            let literal = arguments.first?.expression.as(IntegerLiteralExprSyntax.self)
+        else {
+            throw MacroError("@_CASProperty requires a field index")
+        }
+        let isSubNode = arguments.contains {
+            $0.label?.text == "subNode" && $0.expression.as(BooleanLiteralExprSyntax.self)?.literal.text == "true"
+        }
+        return (literal.literal.text, isSubNode)
     }
 }
 
@@ -117,20 +172,6 @@ enum RecordKind {
         }
     }
 
-    var storageName: String {
-        switch self {
-        case .node: "_casNode"
-        case .subNode: "_casSubNode"
-        }
-    }
-
-    var storageType: String {
-        switch self {
-        case .node: "CASKit.CASNodeStorage"
-        case .subNode: "CASKit.CASSubNodeStorage"
-        }
-    }
-
     var protocolName: String {
         switch self {
         case .node: "CASKit.CASNodeProtocol"
@@ -140,9 +181,12 @@ enum RecordKind {
 }
 
 struct StoredProperty {
+    /// The name as written, with backticks if it has them.
     let name: String
     let type: TypeSyntax
-    let declaration: VariableDeclSyntax
+
+    /// The name without backticks, for strings.
+    var bareName: String { withoutBackticks(name) }
 }
 
 struct MacroError: Error, CustomStringConvertible {
@@ -154,6 +198,10 @@ struct CASKitDiagnostic: DiagnosticMessage {
     let message: String
     var diagnosticID: MessageID { MessageID(domain: "CASKit", id: "error") }
     var severity: DiagnosticSeverity { .error }
+}
+
+func withoutBackticks(_ name: String) -> String {
+    name.hasPrefix("`") && name.hasSuffix("`") && name.count >= 2 ? String(name.dropFirst().dropLast()) : name
 }
 
 private func isStatic(_ variable: VariableDeclSyntax) -> Bool {
@@ -181,6 +229,10 @@ private func storedVariables(_ declaration: some DeclGroupSyntax) -> [VariableDe
         }
         return variable
     }
+}
+
+private func propertyName(_ variable: VariableDeclSyntax) -> String? {
+    variable.bindings.first?.pattern.as(IdentifierPatternSyntax.self)?.identifier.text
 }
 
 /// Validates the stored properties, diagnosing what CASKit can't support.
@@ -224,16 +276,14 @@ private func storedProperties(
             diagnose(variable, "\(kind.macroName) properties cannot be 'lazy'")
             continue
         }
-        properties.append(
-            StoredProperty(name: pattern.identifier.text, type: type.trimmed, declaration: variable)
-        )
+        properties.append(StoredProperty(name: pattern.identifier.text, type: type.trimmed))
     }
     return valid ? properties : nil
 }
 
-/// The access level to give generated members: the type's own.
-private func accessModifier(_ declaration: some DeclGroupSyntax) -> String {
-    for modifier in declaration.modifiers {
+/// The access level to give generated members: the declaration's own.
+private func accessModifier(_ modifiers: DeclModifierListSyntax) -> String {
+    for modifier in modifiers {
         switch modifier.name.text {
         case "public", "package": return modifier.name.text + " "
         case "open": return "public "
@@ -270,49 +320,134 @@ private func members(
     guard let properties = storedProperties(kind, declaration, context) else {
         return []
     }
-    let access = accessModifier(declaration)
+    let access = accessModifier(declaration.modifiers)
     let name = typeName(node, structDecl)
 
-    let fields = properties.map { "CASKit.CASRecordLayout.Field(\"\($0.name)\", (\($0.type)).self)" }
+    let fields = properties.map { "CASKit.CASRecordLayout.Field(\"\($0.bareName)\", (\($0.type)).self)" }
     let layoutFields =
         fields.isEmpty ? "[]" : "[\n" + fields.map { "        \($0)," }.joined(separator: "\n") + "\n    ]"
+    let parameters = properties.map { "\($0.name): \($0.type)" }
+    let arguments = properties.map { "\($0.name): \($0.name)" }.joined(separator: ", ")
 
-    var parameters = properties.map { "\($0.name): \($0.type)" }
-    if kind == .node {
-        parameters.append("in _casStore: CASKit.CASStore = CASKit.CASStore.current")
-    }
-    let encodes = properties.map { "    _casWriter.encodeField(\($0.name))" }.joined(separator: "\n")
-    let finish =
-        switch kind {
-        case .node: "self._casNode = _casWriter.sealNode(Self.self, in: _casStore)"
-        case .subNode: "self._casSubNode = CASKit.CASSubNodeStorage(decoder: _casWriter.finishSubNode())"
-        }
-
-    return [
-        "\(raw: access)var \(raw: kind.storageName): \(raw: kind.storageType)",
-        """
-        \(raw: access)init(\(raw: kind.storageName): \(raw: kind.storageType)) {
-            self.\(raw: kind.storageName) = \(raw: kind.storageName)
-        }
-        """,
+    var members: [DeclSyntax] = [
         "\(raw: access)static var _casTypeName: String { \(literal: name) }",
         "\(raw: access)static let _casLayout = CASKit.CASRecordLayout(typeName: _casTypeName, fields: \(raw: layoutFields))",
-        """
-        \(raw: access)init(\(raw: parameters.joined(separator: ", "))) {
-            var _casWriter = CASKit.CASRecordWriter()
-            _casWriter.beginRecord(Self._casLayout)
-        \(raw: encodes)
-            \(raw: finish)
-        }
-        """,
     ]
-}
 
-private func propertyName(_ variable: VariableDeclSyntax) -> String? {
-    variable.bindings.first?.pattern.as(IdentifierPatternSyntax.self)?.identifier.text
+    switch kind {
+    case .node:
+        let encodes = properties.map { "    _casWriter.encodeField(\($0.name))" }.joined(separator: "\n")
+        let draftFields = properties.map { "    \(access)var \($0.name): \($0.type)" }.joined(separator: "\n")
+        let fromDraft = properties.map { "\($0.name): draft.\($0.name), " }.joined()
+        let storeParameter = "in _casStore: CASKit.CASStore = CASKit.CASStore.current"
+        members += [
+            "\(raw: access)var _casNode: CASKit.CASNodeStorage",
+            """
+            \(raw: access)init(_casNode: CASKit.CASNodeStorage) {
+                self._casNode = _casNode
+            }
+            """,
+            """
+            \(raw: access)init(\(raw: (parameters + [storeParameter]).joined(separator: ", "))) {
+                var _casWriter = CASKit.CASRecordWriter()
+                _casWriter.beginRecord(Self._casLayout)
+            \(raw: encodes)
+                self._casNode = _casWriter.sealNode(Self.self, in: _casStore)
+            }
+            """,
+            """
+            /// The fields of a value as plain stored properties: edit a draft to
+            /// change several fields, then store the result once with `update`.
+            \(raw: access)struct Draft {
+            \(raw: draftFields)
+            }
+            """,
+            """
+            /// The value's fields, decoded.
+            \(raw: access)func draft() -> Draft {
+                Draft(\(raw: arguments))
+            }
+            """,
+            """
+            /// Changes several fields, storing the new value once.
+            \(raw: access)mutating func update(_ body: (inout Draft) throws -> Void) rethrows {
+                var draft = draft()
+                try body(&draft)
+                self = Self(\(raw: fromDraft)in: casStore)
+            }
+            """,
+        ]
+    case .subNode:
+        let storedFields = properties.map { "    \(access)var \($0.name): \($0.type)" }.joined(separator: "\n")
+        let assignments = properties.map { "        self.\($0.name) = \($0.name)" }.joined(separator: "\n")
+        let encodes = properties.map { "        writer.encodeField(\($0.name))" }.joined(separator: "\n")
+        let decodes = properties.enumerated().map { "\($1.name): _casRead(\($0))" }.joined(separator: ", ")
+        let refChecks =
+            properties.isEmpty
+            ? "false"
+            : properties.map { "(\($0.type)).casMayContainRefs(visiting: &visiting)" }
+                .joined(separator: "\n        || ")
+        members += [
+            "\(raw: access)var _casSubNode: CASKit.CASSubNodeStorage",
+            """
+            \(raw: access)init(_casSubNode: CASKit.CASSubNodeStorage) {
+                self._casSubNode = _casSubNode
+            }
+            """,
+            """
+            /// The fields of a value that isn't encoded yet.
+            \(raw: access)final class _CASFields: CASKit.CASDetachedFields, @unchecked Sendable {
+            \(raw: storedFields)
+
+                \(raw: access)init(\(raw: parameters.joined(separator: ", "))) {
+            \(raw: assignments)
+                    super.init()
+                }
+
+                \(raw: access)override func casEncodeFields(to writer: inout CASKit.CASRecordWriter) {
+            \(raw: encodes)
+                }
+
+                \(raw: access)override func casCopy() -> CASKit.CASDetachedFields {
+                    _CASFields(\(raw: arguments))
+                }
+            }
+            """,
+            """
+            \(raw: access)init(\(raw: parameters.joined(separator: ", "))) {
+                self._casSubNode = CASKit.CASSubNodeStorage(detached: _CASFields(\(raw: arguments)))
+            }
+            """,
+            """
+            /// The fields, unique to this value, for a setter to change.
+            \(raw: access)mutating func _casMutableFields() -> _CASFields {
+                if _casSubNode.detached == nil {
+                    _casSubNode = CASKit.CASSubNodeStorage(detached: _CASFields(\(raw: decodes)))
+                } else if !isKnownUniquelyReferenced(&_casSubNode.detached) {
+                    _casSubNode = CASKit.CASSubNodeStorage(detached: _casSubNode.detached!.casCopy())
+                }
+                return unsafeDowncast(_casSubNode.detached!, to: _CASFields.self)
+            }
+            """,
+            """
+            \(raw: access)static func _casMayContainRefs(visiting: inout Set<ObjectIdentifier>) -> Bool {
+                guard visiting.insert(ObjectIdentifier(Self.self)).inserted else { return false }
+                return \(raw: refChecks)
+            }
+            """,
+            """
+            \(raw: access)static let _casHasRefs: Bool = {
+                var visiting = Set<ObjectIdentifier>()
+                return _casMayContainRefs(visiting: &visiting)
+            }()
+            """,
+        ]
+    }
+    return members
 }
 
 private func propertyAttributes(
+    _ kind: RecordKind,
     _ declaration: some DeclGroupSyntax,
     _ member: some DeclSyntaxProtocol
 ) -> [AttributeSyntax] {
@@ -332,7 +467,10 @@ private func propertyAttributes(
     else {
         return []
     }
-    return ["@_CASProperty(\(raw: index))"]
+    switch kind {
+    case .node: return ["@_CASProperty(\(raw: index))"]
+    case .subNode: return ["@_CASProperty(\(raw: index), subNode: true)"]
+    }
 }
 
 private func conformance(

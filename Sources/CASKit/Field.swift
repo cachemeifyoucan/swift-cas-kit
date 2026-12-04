@@ -23,6 +23,11 @@ public protocol CASField: SendableMetatype {
     /// Adds the record types this type encodes inline to a schema.
     static func casDescribe(into builder: inout CASSchemaBuilder)
 
+    /// Whether a value of this type can reference a node. Must not use
+    /// `casLayout` for types whose layout depends on this answer; `visiting`
+    /// breaks cycles through recursive SubNode types.
+    static func casMayContainRefs(visiting: inout Set<ObjectIdentifier>) -> Bool
+
     /// Encodes the value: a fixed-size value with `writeFixed`, a
     /// variable-size one by appending.
     func casEncode(to writer: inout CASRecordWriter)
@@ -36,6 +41,10 @@ public protocol CASField: SendableMetatype {
 
 extension CASField {
     public static func casDescribe(into builder: inout CASSchemaBuilder) {}
+
+    public static func casMayContainRefs(visiting: inout Set<ObjectIdentifier>) -> Bool {
+        casLayout.refs != .fixed(0)
+    }
 }
 
 // MARK: - Errors

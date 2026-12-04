@@ -23,12 +23,24 @@
 /// parameter, and a conformance to ``CASNodeProtocol``.
 ///
 /// Setting a property stores a new object for the new value; objects for the
-/// unchanged fields' nodes are shared.
+/// unchanged fields' nodes are shared. To change several fields at once, use
+/// the generated `update { draft in ... }`, which stores the result once.
+/// `String` properties also get a `$name` view that reads the stored UTF-8
+/// without creating a `String`.
 ///
 /// - Parameter name: The name the type is stored under in schema objects.
 ///   Defaults to the struct's name. Values of types with the same name and
 ///   layout have the same encoding.
-@attached(member, names: named(_casNode), named(_casTypeName), named(_casLayout), named(init))
+@attached(
+    member,
+    names: named(_casNode),
+    named(_casTypeName),
+    named(_casLayout),
+    named(init),
+    named(Draft),
+    named(draft),
+    named(update)
+)
 @attached(memberAttribute)
 @attached(extension, conformances: CASNodeProtocol)
 public macro CASNode(name: String? = nil) = #externalMacro(module: "CASKitMacros", type: "CASNodeMacro")
@@ -44,12 +56,25 @@ public macro CASNode(name: String? = nil) = #externalMacro(module: "CASKitMacros
 ///
 /// The requirements on properties are those of ``CASNode(name:)``. The
 /// memberwise initializer has no `in store:` parameter: a new SubNode value
-/// isn't stored until a node containing it is.
-@attached(member, names: named(_casSubNode), named(_casTypeName), named(_casLayout), named(init))
+/// just holds its fields, and is encoded, once, directly into the node that
+/// contains it when that node is built.
+@attached(
+    member,
+    names: named(_casSubNode),
+    named(_casTypeName),
+    named(_casLayout),
+    named(init),
+    named(_CASFields),
+    named(_casMutableFields),
+    named(_casMayContainRefs),
+    named(_casHasRefs)
+)
 @attached(memberAttribute)
 @attached(extension, conformances: CASSubNodeProtocol)
 public macro CASSubNode(name: String? = nil) = #externalMacro(module: "CASKitMacros", type: "CASSubNodeMacro")
 
 /// Implementation detail of ``CASNode(name:)`` and ``CASSubNode(name:)``.
 @attached(accessor, names: named(get), named(set))
-public macro _CASProperty(_ index: Int) = #externalMacro(module: "CASKitMacros", type: "CASPropertyMacro")
+@attached(peer, names: prefixed(`$`))
+public macro _CASProperty(_ index: Int, subNode: Bool = false) =
+    #externalMacro(module: "CASKitMacros", type: "CASPropertyMacro")

@@ -217,6 +217,10 @@ extension Optional: CASField where Wrapped: CASField {
 
     public static var casTypeDescriptor: String { "Optional<\(Wrapped.casTypeDescriptor)>" }
 
+    public static func casMayContainRefs(visiting: inout Set<ObjectIdentifier>) -> Bool {
+        Wrapped.casMayContainRefs(visiting: &visiting)
+    }
+
     public static func casDescribe(into builder: inout CASSchemaBuilder) {
         Wrapped.casDescribe(into: &builder)
     }
@@ -312,6 +316,10 @@ extension Array: CASField where Element: CASField {
     }
 
     public static var casTypeDescriptor: String { "Array<\(Element.casTypeDescriptor)>" }
+
+    public static func casMayContainRefs(visiting: inout Set<ObjectIdentifier>) -> Bool {
+        Element.casMayContainRefs(visiting: &visiting)
+    }
 
     public static func casDescribe(into builder: inout CASSchemaBuilder) {
         Element.casDescribe(into: &builder)
@@ -506,6 +514,10 @@ extension CASField where Self: RawRepresentable, RawValue: CASField {
     @inlinable
     public static var casLayout: CASFieldLayout { RawValue.casLayout }
     public static var casTypeDescriptor: String { "\(Self.self)(\(RawValue.casTypeDescriptor))" }
+
+    public static func casMayContainRefs(visiting: inout Set<ObjectIdentifier>) -> Bool {
+        RawValue.casMayContainRefs(visiting: &visiting)
+    }
 
     @inlinable
     public func casEncode(to writer: inout CASRecordWriter) {

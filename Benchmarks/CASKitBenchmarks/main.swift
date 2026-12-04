@@ -113,6 +113,15 @@ timeTable.add(
     format(casTraverse.median),
     ratio(casTraverse.median, plainTraverse.median)
 )
+let casTraverseViews = measure(iterations: iterations) {
+    precondition(TokenStatistics(views: casValue) == expectedStatistics)
+}
+timeTable.add(
+    "Read every token, `$` string views",
+    format(plainTraverse.median),
+    format(casTraverseViews.median),
+    ratio(casTraverseViews.median, plainTraverse.median)
+)
 
 // MARK: - Cache key
 

@@ -20,6 +20,10 @@ public protocol CASNodeProtocol: CASRecord, Hashable, Sendable {
 public protocol CASSubNodeProtocol: CASRecord, Hashable, Sendable {
     var _casSubNode: CASSubNodeStorage { get set }
     init(_casSubNode: CASSubNodeStorage)
+    /// Whether any value of the type can reference a node. Types that can't
+    /// skip the ref bookkeeping in their encoding.
+    static var _casHasRefs: Bool { get }
+    static func _casMayContainRefs(visiting: inout Set<ObjectIdentifier>) -> Bool
 }
 
 // MARK: - Storage
@@ -93,36 +97,43 @@ public struct CASNodeStorage: Hashable, @unchecked Sendable {
     }
 }
 
-/// The storage of a SubNode value: a view of its record, inside an enclosing
-/// node's object or in a fragment of its own.
-public struct CASSubNodeStorage: Hashable, Sendable {
-    public let decoder: CASFieldDecoder
+/// The fields of a SubNode value that isn't encoded yet. The macro generates a
+/// subclass holding the fields as stored properties.
+open class CASDetachedFields: @unchecked Sendable {
+    public init() {}
+
+    /// Encodes the fields, in order, into the writer's current record.
+    open func casEncodeFields(to writer: inout CASRecordWriter) {
+        fatalError("abstract")
+    }
+
+    /// A copy, for copy-on-write.
+    open func casCopy() -> CASDetachedFields {
+        fatalError("abstract")
+    }
+}
+
+/// The storage of a SubNode value: either its encoded record, inside an
+/// enclosing node's object, or its fields, not encoded yet.
+///
+/// A new SubNode value holds its fields; it is encoded only when a node
+/// containing it is built, directly into that node's record.
+public struct CASSubNodeStorage: @unchecked Sendable {
+    /// The encoded record, for a value read from a node.
+    public var encoded: CASFieldDecoder?
+    /// The fields, for a value that isn't encoded yet.
+    public var detached: CASDetachedFields?
 
     @inlinable
     public init(decoder: CASFieldDecoder) {
-        self.decoder = decoder
+        self.encoded = decoder
+        self.detached = nil
     }
 
-    public static func == (lhs: CASSubNodeStorage, rhs: CASSubNodeStorage) -> Bool {
-        lhs.decoder.hasSameEncoding(as: rhs.decoder)
-    }
-
-    public func hash(into hasher: inout Hasher) {
-        decoder.hashEncoding(into: &hasher)
-    }
-
-    /// Replaces field `index`, producing a detached value.
-    mutating func replaceField<F: CASField>(_ index: Int, of layout: CASRecordLayout, with value: F) {
-        let (bytes, refs) = decoder.replacingField(index, of: layout, with: value)
-        let fragment = CASFragment(bytes: bytes, refs: refs)
-        self = CASSubNodeStorage(
-            decoder: CASFieldDecoder(
-                owner: fragment,
-                bytes: UnsafeRawBufferPointer(fragment.bytes),
-                refBase: 0,
-                refCount: refs.count
-            )
-        )
+    @inlinable
+    public init(detached: CASDetachedFields) {
+        self.encoded = nil
+        self.detached = detached
     }
 }
 
@@ -175,6 +186,8 @@ extension CASFieldDecoder {
 
 extension CASNodeProtocol {
     public static var casLayout: CASFieldLayout { .node }
+
+    public static func casMayContainRefs(visiting: inout Set<ObjectIdentifier>) -> Bool { true }
     public static var casTypeDescriptor: String { "node \(_casTypeName)" }
 
     @inlinable
@@ -280,6 +293,11 @@ extension CASNodeProtocol {
     public mutating func _casWrite<F: CASField>(_ index: Int, _ value: F) {
         _casNode.replaceField(index, of: Self._casLayout, with: value)
     }
+
+    @inlinable
+    public func _casStringView(_ index: Int) -> CASStringView {
+        CASStringView(encoded: _casNode.decoder.field(index, of: Self._casLayout))
+    }
 }
 
 private func openObject(_ ref: ObjectRef, in store: CASStore) throws(CASKitError) -> CASNodeStorage {
@@ -298,8 +316,15 @@ private func openObject(_ ref: ObjectRef, in store: CASStore) throws(CASKitError
 // MARK: - SubNodes
 
 extension CASSubNodeProtocol {
-    public static var casLayout: CASFieldLayout { .variable }
+    public static var casLayout: CASFieldLayout {
+        CASFieldLayout(bytes: .variable, refs: _casHasRefs ? .variable : .fixed(0))
+    }
+
     public static var casTypeDescriptor: String { _casTypeName }
+
+    public static func casMayContainRefs(visiting: inout Set<ObjectIdentifier>) -> Bool {
+        _casMayContainRefs(visiting: &visiting)
+    }
 
     public static func casDescribe(into builder: inout CASSchemaBuilder) {
         builder.add(_casLayout)
@@ -307,7 +332,13 @@ extension CASSubNodeProtocol {
 
     @inlinable
     public func casEncode(to writer: inout CASRecordWriter) {
-        writer.appendEncoding(of: _casSubNode.decoder)
+        if let fields = _casSubNode.detached {
+            writer.beginRecord(Self._casLayout)
+            fields.casEncodeFields(to: &writer)
+            writer.endRecord()
+        } else {
+            writer.appendEncoding(of: _casSubNode.encoded!)
+        }
     }
 
     @inlinable
@@ -322,6 +353,17 @@ extension CASSubNodeProtocol {
         try _casLayout.validate(decoder, &context)
     }
 
+    /// The value's encoded record, encoding it if it isn't yet.
+    public var _casEncoded: CASFieldDecoder {
+        if let encoded = _casSubNode.encoded {
+            return encoded
+        }
+        var writer = CASRecordWriter()
+        writer.beginRecord(Self._casLayout)
+        _casSubNode.detached!.casEncodeFields(to: &writer)
+        return writer.finishSubNode()
+    }
+
     // MARK: Identity and round trip
 
     /// Stores this value as an object of its own, so it can be opened by ID.
@@ -329,7 +371,7 @@ extension CASSubNodeProtocol {
     /// - Returns: The ID of the object, which equals ``contentID(in:)``.
     @discardableResult
     public func promoted(in store: CASStore = .current) throws(CASKitError) -> CASID {
-        let decoder = _casSubNode.decoder
+        let decoder = _casEncoded
         do {
             let schema = try store.caskitState.schemaRef(for: Self._casLayout, in: store)
             let refs = (0..<decoder.refCount).map { decoder.refEntry(at: $0) }
@@ -342,7 +384,7 @@ extension CASSubNodeProtocol {
     /// The ID this value would have as an object of its own in `store`,
     /// computed without storing it. Only builtin stores can do this.
     public func contentID(in store: CASStore = .current) throws(CASKitError) -> CASID {
-        let decoder = _casSubNode.decoder
+        let decoder = _casEncoded
         do {
             let schema = try store.hashObject(data: Self._casLayout.schemaBytes)
             var refs = [schema]
@@ -376,22 +418,26 @@ extension CASSubNodeProtocol {
 
     // MARK: Equality
 
+    /// Values are equal if their encodings are: encodings are canonical.
     public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs._casSubNode == rhs._casSubNode
+        lhs._casEncoded.hasSameEncoding(as: rhs._casEncoded)
     }
 
     public func hash(into hasher: inout Hasher) {
-        _casSubNode.hash(into: &hasher)
+        _casEncoded.hashEncoding(into: &hasher)
     }
 
     // MARK: Field access, for generated accessors
 
+    /// Reads a field of an encoded value.
     @inlinable
     public func _casRead<F: CASField>(_ index: Int) -> F {
-        _casSubNode.decoder.read(index, of: Self._casLayout)
+        _casSubNode.encoded!.read(index, of: Self._casLayout)
     }
 
-    public mutating func _casWrite<F: CASField>(_ index: Int, _ value: F) {
-        _casSubNode.replaceField(index, of: Self._casLayout, with: value)
+    /// A view of a `String` field of an encoded value.
+    @inlinable
+    public func _casStringView(_ index: Int) -> CASStringView {
+        CASStringView(encoded: _casSubNode.encoded!.field(index, of: Self._casLayout))
     }
 }
