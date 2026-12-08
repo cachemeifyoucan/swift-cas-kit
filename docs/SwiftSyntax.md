@@ -150,6 +150,19 @@ SWIFTSYNTAX_CAS_BENCHMARK=1 xcrun xctest -XCTest SwiftSyntaxCASTest.SyntaxCASBen
 | Object data | 12.06 MiB and 113,379 refs |
 | On disk (the store's accounting) | 20.94 MiB |
 
+With text keys (`store(_:source:)`): each build is a new `SyntaxCAS` over
+one store, as a new build process over a persistent cache is, storing
+freshly parsed trees. Measured later, at swift-syntax 0d10c43cd (350 files,
+7.22 MiB; parse 111.9 ms, store without text keys 303.1 ms), with the
+machine at load 6–8:
+
+| Build | Time, all files | As parse time |
+|---|---|---|
+| Empty cache (first build) | 344.5 ms | 3.1× |
+| Unchanged (everything in the cache) | 7.7 ms | 0.069× |
+| The largest file edited (one identifier renamed) | 7.6 ms; the edited file 0.6 ms, against 8.2 ms to re-parse it | 0.068× |
+| (Without text keys, every object already stored) | 274.0 ms | 2.4× |
+
 So for a tree that is already parsed, a cache key and the incremental write
 after an edit are nearly free, and loading a validated tree costs about two
 parses. Storing every file from scratch costs about three parses; a fifth of
